@@ -1,11 +1,13 @@
 import {
   INACTIVE_NATIVE_AUTO_USE,
   isCoveredByNativeAutoUse,
+  isReagentAllowedForRecipeRealm,
   normalizeAutoUseItemName,
   projectNativeAutoUse,
   readNativeAutoUseStatus,
   type NativeAutoUseSlot,
 } from '../modContent/nativeAutoUse';
+import { convertGameItemsToActions } from '../modContent/craftStateExtraction';
 
 const ITEM_KINDS: Record<string, string> = {
   'Qi Pill': 'pill',
@@ -27,18 +29,21 @@ function buildState({
   stats = { maxtoxicity: 100, toxicity: 20, pillsPerRound: 2 },
   trainingMode,
   includeTrainingMode = false,
+  recipeRealm,
 }: {
   slots: unknown;
   inventory?: unknown;
   stats?: Record<string, unknown>;
   trainingMode?: boolean;
   includeTrainingMode?: boolean;
+  recipeRealm?: string;
 }) {
   return {
     player: { player: { currentCraftingAutoUseLoadout: { slots } } },
     crafting: {
       player: { stats },
       progressState: { step: 0, consumedPills: 0 },
+      ...(recipeRealm !== undefined ? { recipe: { realm: recipeRealm } } : {}),
       ...(includeTrainingMode ? { trainingMode } : {}),
     },
     inventory: { items: inventory },
@@ -344,5 +349,172 @@ describe('normalizeAutoUseItemName', () => {
   it('matches the optimizer item key format', () => {
     expect(normalizeAutoUseItemName('  Spirit   Dew ')).toBe('spirit_dew');
     expect(normalizeAutoUseItemName(undefined)).toBe('');
+  });
+});
+
+describe('maximumRecipeRealm reagent gating (0.7.22)', () => {
+  it('matches the runtime realm gate Hrd', () => {
+    expect(isReagentAllowedForRecipeRealm(undefined, 'soulAscension')).toBe(
+      true,
+    );
+    expect(isReagentAllowedForRecipeRealm('qiCondensation', undefined)).toBe(
+      true,
+    );
+    expect(isReagentAllowedForRecipeRealm('qiCondensation', 'any')).toBe(true);
+    expect(isReagentAllowedForRecipeRealm('qiCondensation', 'mundane')).toBe(
+      false,
+    );
+    expect(
+      isReagentAllowedForRecipeRealm('qiCondensation', 'qiCondensation'),
+    ).toBe(true);
+    expect(
+      isReagentAllowedForRecipeRealm('qiCondensation', 'bodyForging'),
+    ).toBe(true);
+    expect(
+      isReagentAllowedForRecipeRealm('qiCondensation', 'coreFormation'),
+    ).toBe(false);
+  });
+
+  it('skips out-of-realm reagents in projectNativeAutoUse while keeping pills and in-realm reagents', () => {
+    const getItemMaximumRecipeRealm = (itemName: string) =>
+      itemName === 'Spirit Dew' ? 'qiCondensation' : undefined;
+
+    const blocked = projectNativeAutoUse({
+      slots: [{ item: 'Spirit Dew' }, { item: 'Qi Pill' }],
+      step: 0,
+      consumedPills: 0,
+      pillsPerRound: 2,
+      availableToxicity: 100,
+      inventory: [
+        { name: 'Spirit Dew', stacks: 2 },
+        { name: 'Qi Pill', stacks: 2 },
+      ],
+      getItemKind,
+      getItemMaximumRecipeRealm,
+      recipeRealm: 'coreFormation',
+    });
+    expect(blocked.map((entry) => entry.itemName)).toEqual(['Qi Pill']);
+
+    const allowed = projectNativeAutoUse({
+      slots: [{ item: 'Spirit Dew' }, { item: 'Qi Pill' }],
+      step: 0,
+      consumedPills: 0,
+      pillsPerRound: 2,
+      availableToxicity: 100,
+      inventory: [
+        { name: 'Spirit Dew', stacks: 2 },
+        { name: 'Qi Pill', stacks: 2 },
+      ],
+      getItemKind,
+      getItemMaximumRecipeRealm,
+      recipeRealm: 'qiCondensation',
+    });
+    expect(allowed.map((entry) => entry.itemName)).toEqual([
+      'Spirit Dew',
+      'Qi Pill',
+    ]);
+  });
+
+  it('does not treat out-of-realm reagent slots as active coverage in readNativeAutoUseStatus', () => {
+    const status = readNativeAutoUseStatus(
+      createStore(
+        buildState({
+          slots: [{ item: 'Spirit Dew' }],
+          inventory: [{ name: 'Spirit Dew', stacks: 2 }],
+          recipeRealm: 'coreFormation',
+        }),
+      ),
+      {
+        getItemKind,
+        getItemMaximumRecipeRealm: () => 'qiCondensation',
+      },
+    );
+
+    expect(status.active).toBe(false);
+    expect(status.slotCount).toBe(1);
+    expect(status.coveredItemNames.size).toBe(0);
+  });
+
+  it('filters out-of-realm reagents in convertGameItemsToActions', () => {
+    const previousWindow = (globalThis as { window?: unknown }).window;
+    const effect = { kind: 'completion', amount: { value: 10 } };
+    (globalThis as { window?: unknown }).window = {
+      modAPI: {
+        gameData: {
+          items: {
+            'Abundant Reagent (III)': {
+              kind: 'reagent',
+              maximumRecipeRealm: 'qiCondensation',
+              toxicity: 5,
+              effects: [effect],
+            },
+            'Uncapped Reagent': {
+              kind: 'reagent',
+              toxicity: 5,
+              effects: [effect],
+            },
+            'Qi Pill': {
+              kind: 'pill',
+              toxicity: 5,
+              effects: [effect],
+            },
+          },
+        },
+      },
+    };
+
+    try {
+      const entity = {
+        craftingQuickAccess: [
+          'Abundant Reagent (III)',
+          'Uncapped Reagent',
+          'Qi Pill',
+        ],
+      } as any;
+      const inventory = [
+        { name: 'Abundant Reagent (III)', stacks: 2 },
+        { name: 'Uncapped Reagent', stacks: 2 },
+        { name: 'Qi Pill', stacks: 2 },
+      ];
+
+      const highRealm = convertGameItemsToActions(
+        entity,
+        inventory,
+        new Set(),
+        'coreFormation',
+      );
+      expect(highRealm.itemActions.map((a) => a.itemName)).toEqual([
+        'uncapped_reagent',
+        'qi_pill',
+      ]);
+
+      const matchingRealm = convertGameItemsToActions(
+        entity,
+        inventory,
+        new Set(),
+        'qiCondensation',
+      );
+      expect(matchingRealm.itemActions.map((a) => a.itemName)).toEqual([
+        'abundant_reagent_(iii)',
+        'uncapped_reagent',
+        'qi_pill',
+      ]);
+
+      const anyRealm = convertGameItemsToActions(
+        entity,
+        inventory,
+        new Set(),
+        'any',
+      );
+      expect(anyRealm.itemActions.map((a) => a.itemName)).toContain(
+        'abundant_reagent_(iii)',
+      );
+    } finally {
+      if (previousWindow === undefined) {
+        delete (globalThis as { window?: unknown }).window;
+      } else {
+        (globalThis as { window?: unknown }).window = previousWindow;
+      }
+    }
   });
 });

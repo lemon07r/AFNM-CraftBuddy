@@ -39,6 +39,7 @@ import {
   integrationDiagnostics,
   type CompletionBonusSource,
 } from './craftSession';
+import { isReagentAllowedForRecipeRealm } from './nativeAutoUse';
 import {
   getModApiCompletionBonusBuffKey,
   getModApiTechniqueFromKnownResolver,
@@ -976,6 +977,7 @@ export function convertGameItemsToActions(
    * already going to perform, which would double-spend the player's pills.
    */
   excludedItemNames: ReadonlySet<string> = new Set<string>(),
+  recipeRealm?: string,
 ): { itemActions: SkillDefinition[]; itemCounts: Map<string, number> } {
   const itemActions: SkillDefinition[] = [];
   const itemCounts = new Map<string, number>();
@@ -1012,6 +1014,20 @@ export function convertGameItemsToActions(
       | undefined;
     if (!gameItem) continue;
     if (gameItem.kind !== 'pill' && gameItem.kind !== 'reagent') continue;
+    const rawMaximumRecipeRealm = (
+      gameItem as { maximumRecipeRealm?: unknown }
+    ).maximumRecipeRealm;
+    const maximumRecipeRealm =
+      typeof rawMaximumRecipeRealm === 'string'
+        ? rawMaximumRecipeRealm
+        : undefined;
+    if (
+      gameItem.kind === 'reagent' &&
+      recipeRealm !== undefined &&
+      !isReagentAllowedForRecipeRealm(maximumRecipeRealm, recipeRealm)
+    ) {
+      continue;
+    }
 
     const effects = Array.isArray((gameItem as any).effects)
       ? (gameItem as any).effects

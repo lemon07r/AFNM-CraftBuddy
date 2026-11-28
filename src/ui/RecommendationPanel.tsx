@@ -4,6 +4,7 @@ import {
   Bolt,
   Check,
   DragIndicator,
+  PlayArrowRounded,
   StopRounded,
   WarningAmberRounded,
 } from '@mui/icons-material';
@@ -23,6 +24,7 @@ import {
 import {
   displayedAlternatives,
   isPlayableRecommendation,
+  resolveHeaderAutoControl,
 } from '../utils/recommendationPresentation';
 import { SettingsPanel } from './SettingsPanel';
 import {
@@ -153,11 +155,20 @@ export const RecommendationPanel = memo(function RecommendationPanel({
   const alternatives = result
     ? displayedAlternatives(result, settings?.maxAlternatives)
     : [];
+  const headerAutoControl = resolveHeaderAutoControl({
+    autoMode,
+    status,
+    settingsStale,
+    hasArmHandler: Boolean(onAutoModeArm),
+    hasStopHandler: Boolean(onAutoModeStop),
+  });
   const stop =
-    autoMode && (autoMode.armed || autoMode.canStop || autoMode.isRunning) ? (
+    headerAutoControl?.mode === 'stop' ? (
       <ActionButton
         color="error"
         startIcon={<StopRounded sx={{ fontSize: 18 }} />}
+        disabled={headerAutoControl.disabled}
+        title={headerAutoControl.title}
         sx={{
           minHeight: 30,
           fontSize: tokens.type.bodySm,
@@ -167,9 +178,39 @@ export const RecommendationPanel = memo(function RecommendationPanel({
           '& .MuiButton-startIcon': { mr: 0.25 },
         }}
         onClick={() => onAutoModeStop?.('Stopped from CraftBuddy panel.')}
-        aria-label="Stop automatic crafting"
+        aria-label={headerAutoControl.ariaLabel}
       >
-        Stop
+        {headerAutoControl.label}
+      </ActionButton>
+    ) : undefined;
+  const headerAutoButton =
+    headerAutoControl?.mode === 'stop' ? (
+      stop
+    ) : headerAutoControl?.mode === 'start' ? (
+      <ActionButton
+        startIcon={<PlayArrowRounded sx={{ fontSize: 18 }} />}
+        disabled={headerAutoControl.disabled}
+        title={headerAutoControl.title}
+        sx={{
+          minHeight: 30,
+          fontSize: tokens.type.bodySm,
+          px: 1,
+          color: colors.gold,
+          borderColor: 'rgba(214,172,99,.45)',
+          '&:hover': {
+            borderColor: colors.gold,
+            backgroundColor: 'rgba(214,172,99,.12)',
+          },
+          '&.Mui-disabled': {
+            color: colors.textMuted,
+            borderColor: tokens.border.hairline,
+          },
+          '& .MuiButton-startIcon': { mr: 0.25 },
+        }}
+        onClick={() => onAutoModeArm?.()}
+        aria-label={headerAutoControl.ariaLabel}
+      >
+        {headerAutoControl.label}
       </ActionButton>
     ) : undefined;
 
@@ -196,7 +237,7 @@ export const RecommendationPanel = memo(function RecommendationPanel({
         flexShrink: 0,
         display: 'flex',
         alignItems: 'center',
-        gap: 0.75,
+        gap: compact ? 0.5 : 0.75,
         flexWrap: 'wrap',
         px: compact ? 1.25 : 1.75,
         py: compact ? 1 : 1.25,
@@ -228,7 +269,7 @@ export const RecommendationPanel = memo(function RecommendationPanel({
       <Box
         sx={{
           flex: 1,
-          minWidth: 120,
+          minWidth: compact ? 0 : 120,
           display: 'flex',
           alignItems: 'center',
           gap: 0.5,
@@ -249,43 +290,47 @@ export const RecommendationPanel = memo(function RecommendationPanel({
         )}
         <PanelHeading>CraftBuddy</PanelHeading>
       </Box>
-      <Typography
-        component="span"
-        role="status"
-        data-craftbuddy-no-drag
-        sx={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: 0.75,
-          px: 1.125,
-          minHeight: 28,
-          borderRadius: '999px',
-          border: `1px solid ${tokens.border.hairline}`,
-          backgroundColor: 'rgba(0,0,0,.25)',
-          color: statusTone,
-          fontSize: tokens.type.bodySm,
-          fontWeight: 600,
-          maxWidth: '100%',
-          whiteSpace: 'nowrap',
-        }}
-      >
-        <Box
+      {(!compact || (autoMode && autoMode.phase !== 'off')) && (
+        <Typography
           component="span"
-          aria-hidden
+          role="status"
+          data-craftbuddy-no-drag
           sx={{
-            width: 7,
-            height: 7,
-            backgroundColor: 'currentColor',
-            borderRadius: '50%',
-            flexShrink: 0,
-            boxShadow: autoMode?.armed
-              ? '0 0 0 3px rgba(95,214,164,.18)'
-              : 'none',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 0.75,
+            px: 1.125,
+            minHeight: 28,
+            borderRadius: '999px',
+            border: `1px solid ${tokens.border.hairline}`,
+            backgroundColor: 'rgba(0,0,0,.25)',
+            color: statusTone,
+            fontSize: tokens.type.bodySm,
+            fontWeight: 600,
+            maxWidth: '100%',
+            whiteSpace: 'nowrap',
           }}
-        />
-        {autoMode && autoMode.phase !== 'off' ? autoMode.statusTitle : 'Manual'}
-      </Typography>
-      {stop}
+        >
+          <Box
+            component="span"
+            aria-hidden
+            sx={{
+              width: 7,
+              height: 7,
+              backgroundColor: 'currentColor',
+              borderRadius: '50%',
+              flexShrink: 0,
+              boxShadow: autoMode?.armed
+                ? '0 0 0 3px rgba(95,214,164,.18)'
+                : 'none',
+            }}
+          />
+          {autoMode && autoMode.phase !== 'off'
+            ? autoMode.statusTitle
+            : 'Manual'}
+        </Typography>
+      )}
+      {headerAutoButton}
       <SettingsPanel
         onSettingsChange={onSettingsChange}
         onSearchSettingsChange={onSearchSettingsChange}

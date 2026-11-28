@@ -15,9 +15,11 @@ import {
   planDisplayContent,
   recommendationGainsCopy,
   relativeChoiceLabel,
+  resolveHeaderAutoControl,
   rotationDisplayNames,
 } from '../utils/recommendationPresentation';
 import { DEFAULT_SETTINGS } from '../settings';
+import { createDefaultAutoCraftUiState } from '../settings/autoCraft';
 
 const recommendation: SkillRecommendation = {
   skill: {
@@ -334,5 +336,104 @@ describe('action labels', () => {
         optimalRotationLabels: ['Strive for Completion'],
       }),
     ).toEqual(['Strive for Completion']);
+  });
+});
+
+describe('resolveHeaderAutoControl', () => {
+  const baseParams = {
+    autoMode: createDefaultAutoCraftUiState('allowCraftEnding'),
+    status: 'live' as const,
+    settingsStale: false,
+    hasArmHandler: true,
+    hasStopHandler: true,
+  };
+
+  it('returns null when autoMode is absent', () => {
+    expect(
+      resolveHeaderAutoControl({ ...baseParams, autoMode: undefined }),
+    ).toBeNull();
+  });
+
+  it('offers an enabled Auto button when idle on a live craft', () => {
+    expect(resolveHeaderAutoControl(baseParams)).toEqual({
+      mode: 'start',
+      label: 'Auto',
+      ariaLabel: 'Start automatic crafting',
+      title: 'Start automatic crafting (Allow craft end)',
+      disabled: false,
+    });
+  });
+
+  it('describes the effective policy when native auto-use downgrades includeItems', () => {
+    expect(
+      resolveHeaderAutoControl({
+        ...baseParams,
+        autoMode: {
+          ...createDefaultAutoCraftUiState('includeItems'),
+          effectivePolicy: 'allowCraftEnding',
+        },
+      })?.title,
+    ).toBe('Start automatic crafting (Allow craft end)');
+  });
+
+  it('switches to Stop when armed, running, or stoppable', () => {
+    for (const patch of [
+      { armed: true },
+      { isRunning: true },
+      { canStop: true },
+    ]) {
+      expect(
+        resolveHeaderAutoControl({
+          ...baseParams,
+          autoMode: { ...baseParams.autoMode, ...patch },
+        }),
+      ).toEqual({
+        mode: 'stop',
+        label: 'Stop',
+        ariaLabel: 'Stop automatic crafting',
+        title: 'Stop automatic crafting',
+        disabled: false,
+      });
+    }
+  });
+
+  it('disables Auto with a clear reason when stale, resolved, blocked, or unarmable', () => {
+    expect(
+      resolveHeaderAutoControl({ ...baseParams, settingsStale: true }),
+    ).toMatchObject({
+      mode: 'start',
+      disabled: true,
+      title: 'Update the plan before starting automatic crafting.',
+    });
+    expect(
+      resolveHeaderAutoControl({ ...baseParams, status: 'autoResolved' }),
+    ).toMatchObject({
+      mode: 'start',
+      disabled: true,
+      title: 'This craft has already resolved.',
+    });
+    expect(
+      resolveHeaderAutoControl({ ...baseParams, status: 'blocked' }),
+    ).toMatchObject({
+      mode: 'start',
+      disabled: true,
+      title: 'No legal actions are available.',
+    });
+    expect(
+      resolveHeaderAutoControl({
+        ...baseParams,
+        autoMode: { ...baseParams.autoMode, canArm: false },
+      }),
+    ).toMatchObject({
+      mode: 'start',
+      disabled: true,
+      title: 'Automatic crafting is currently unavailable.',
+    });
+    expect(
+      resolveHeaderAutoControl({ ...baseParams, hasArmHandler: false }),
+    ).toMatchObject({
+      mode: 'start',
+      disabled: true,
+    });
   });
 });

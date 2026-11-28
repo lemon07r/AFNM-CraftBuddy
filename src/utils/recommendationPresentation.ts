@@ -5,7 +5,12 @@ import {
 } from '../optimizer';
 import type { OutcomeSummary } from './outcomeSummary';
 import { formatLargeNumber } from './largeNumbers';
-import { DEFAULT_SETTINGS, type CraftBuddySettings } from '../settings';
+import {
+  AUTO_CRAFT_POLICY_OPTIONS,
+  DEFAULT_SETTINGS,
+  type CraftBuddySettings,
+} from '../settings';
+import type { AutoCraftUiState } from '../settings/autoCraft';
 
 const GAIN_KEYS = ['completion', 'perfection', 'stability'] as const;
 
@@ -163,4 +168,68 @@ export function displayedAlternatives(
   return result.alternativeSkills
     .filter(isPlayableRecommendation)
     .slice(0, maxAlternatives);
+}
+
+export interface HeaderAutoControlState {
+  readonly mode: 'start' | 'stop';
+  readonly label: 'Auto' | 'Stop';
+  readonly ariaLabel: string;
+  readonly title: string;
+  readonly disabled: boolean;
+}
+
+export function resolveHeaderAutoControl(params: {
+  autoMode?: AutoCraftUiState;
+  status: 'live' | 'blocked' | 'autoResolved';
+  settingsStale: boolean;
+  hasArmHandler: boolean;
+  hasStopHandler: boolean;
+}): HeaderAutoControlState | null {
+  const { autoMode, status, settingsStale, hasArmHandler, hasStopHandler } =
+    params;
+  if (!autoMode) {
+    return null;
+  }
+
+  if (autoMode.armed || autoMode.canStop || autoMode.isRunning) {
+    return {
+      mode: 'stop',
+      label: 'Stop',
+      ariaLabel: 'Stop automatic crafting',
+      title: 'Stop automatic crafting',
+      disabled: !hasStopHandler,
+    };
+  }
+
+  const canStart =
+    autoMode.canArm && hasArmHandler && !settingsStale && status === 'live';
+  const policyLabel =
+    AUTO_CRAFT_POLICY_OPTIONS.find(
+      (option) => option.value === autoMode.effectivePolicy,
+    )?.shortLabel ??
+    AUTO_CRAFT_POLICY_OPTIONS.find((option) => option.value === autoMode.policy)
+      ?.shortLabel;
+
+  let title: string;
+  if (canStart) {
+    title = policyLabel
+      ? `Start automatic crafting (${policyLabel})`
+      : 'Start automatic crafting';
+  } else if (settingsStale) {
+    title = 'Update the plan before starting automatic crafting.';
+  } else if (status === 'autoResolved') {
+    title = 'This craft has already resolved.';
+  } else if (status === 'blocked') {
+    title = 'No legal actions are available.';
+  } else {
+    title = 'Automatic crafting is currently unavailable.';
+  }
+
+  return {
+    mode: 'start',
+    label: 'Auto',
+    ariaLabel: 'Start automatic crafting',
+    title,
+    disabled: !canStart,
+  };
 }

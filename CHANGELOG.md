@@ -1,5 +1,11 @@
 # Changelog
 
+## 7.4.0 — AFNM 0.7.22
+
+- Retarget to 0.7.22-8d9c30e and upgrade `afnm-types` to 0.7.22; multi-flame equipment (`Purifying Flame`'s extra flame slot) and the 0.7.22 quality-cap recipe gate are read live from the game.
+- Enforce reagent `maximumRecipeRealm` gating (e.g. `Abundant Reagent`) in both quick-access item extraction and native auto-use coexistence so out-of-realm reagents are neither proposed nor counted as active native coverage.
+- Top-bar quick Auto/Stop toggle: click **Auto** directly in the panel header to start automatic crafting immediately using your selected policy without opening the Automatic crafting section; it switches to **Stop** in place while running.
+
 ## 7.3.0 — AFNM 0.7.21
 
 - Move and resize the overlay: drag the header to place it, drag the bottom-left grip to resize it. The layout persists across sessions under its own storage key, is clamped back on screen when the resolution shrinks (and restored when it grows again), and Escape cancels a gesture. Double-click the header or use Settings › Appearance › Reset layout to return to the automatic, HUD-aware position, which stays the default.

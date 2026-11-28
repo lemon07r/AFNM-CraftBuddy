@@ -38,7 +38,7 @@ export function AutomationSection({
         variant="body2"
         sx={{ color: colors.textMuted, display: 'block', mt: 1, mb: 1.5 }}
       >
-        Uses real game controls. Stop remains available at the top of the panel.
+        Uses real game controls. Auto and Stop remain available in the top bar.
       </Typography>
       {!autoMode.armed && (
         <ActionButton

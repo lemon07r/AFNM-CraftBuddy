@@ -3,20 +3,19 @@
 
 CraftBuddy reads your live craft, simulates possible continuations, and recommends the next action — and [i]why[/i].
 
-[b]CraftBuddy 7.2.0 — for game version 0.7.21.[/b]
+[b]CraftBuddy 7.4.0 — for game version 0.7.22.[/b]
 
 [hr][/hr]
 
 [h1]What's New in v7[/h1]
-Latest in 7.3.0 (for game version 0.7.21):
+Latest in 7.4.0 (for game version 0.7.22):
 
 [list]
-[*] [b]Move and resize the panel[/b] — drag the header to place CraftBuddy anywhere, and drag the bottom-left corner to resize it. Your layout is remembered between sessions and always kept on screen. Double-click the header (or use Settings › Appearance) to return to the automatic position beside the game HUD.
-[*] [b]Easier to read[/b] — a clean, modern typeface with larger text throughout, plus a Text size setting from 90% to 135%.
-[*] [b]Refreshed look[/b] — a darker, calmer panel and settings dialog with clearer cards, segmented controls, labelled slider ranges and toggles with short descriptions.
+[*] [b]One-click Auto in the top bar[/b] — click [b]Auto[/b] right in the panel header to start automatic crafting immediately with your chosen policy, without opening the Automatic crafting section. While running, it switches to [b]Stop[/b] in place.
+[*] [b]AFNM 0.7.22 support[/b] — updated for 0.7.22-8d9c30e and ModAPI 0.7.22, including multi-flame equipment (`Purifying Flame`'s extra flame slot), the 0.7.22 quality-cap gate, and reagent realm gating (`Abundant Reagent` is no longer proposed or treated as active on higher-realm recipes).
 [/list]
 
-Also in v7: 0.7.21 support, Lanternheart Flame simulation, readable panels, Forge heat and harmony accuracy fixes, smarter risk handling, exact crit and overcrit simulation, companion simulation, keyboard and screen-reader friendly settings (also in the game's mod options), more accurate Qi and stability, faster search, "Craft failed" results, and no more Rust/WASM option.
+Also in v7: movable and resizable overlay, Inter typography with 90–135% Text size scaling, dark companion panel and settings redesign, 0.7.21 support, Lanternheart Flame simulation, Forge heat and harmony accuracy fixes, smarter risk handling, exact crit and overcrit simulation, companion simulation, keyboard and screen-reader friendly settings (also in the game's mod options), more accurate Qi and stability, faster search, "Craft failed" results, and no more Rust/WASM option.
 
 [hr][/hr]
 

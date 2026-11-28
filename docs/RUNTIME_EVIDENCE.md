@@ -9,6 +9,7 @@
 
 ## Current state
 
+- **§22** is the 0.7.22-8d9c30e retarget audit: crafting engine and ModAPI surface unchanged; multi-flame equipment (`Purifying Flame`'s `extraFlameSlots`) and the quality-cap recipe gate are read/inherited live; reagent `maximumRecipeRealm` gating (`Abundant Reagent`) is added and mirrored.
 - **§21** is the 0.7.21-6b1d439 retarget audit: crafting engine unchanged; balance changes are game data read live; condition/harmony flag variables (first used by Lanternheart Flame) are now supplied.
 - **§20** is the 0.7.20-101cd1d retarget audit: resource-scope interceptors, Forge heat band buffs, additive harmony buffs, exact crit/overcrit and buff bar crits, and new stats/triggers.
 - **§18** is the 0.7.19-ac29603 retarget re-audit; **§19** records the focused 2026-11-02 follow-up on stability, discordance, stack/group effects, companions, auto-use and UI APIs. Both are static bundle evidence, not live-client test claims.
@@ -20,7 +21,7 @@
 - **7.0 retirement:** references below to Rust or two engines describe historical audits only. The experimental prior and mirror are removed; there is no ongoing cross-engine maintenance duty. The transition golden now protects TypeScript behavior (see `docs/ENGINE_DECISIONS.md`).
 
 Findings extracted from the **installed** AFNM runtime, most recently
-**0.7.21-6b1d439** (section 21). Earlier sections retain their historical build
+**0.7.22-8d9c30e** (section 22). Earlier sections retain their historical build
 citations. The runtime is the sole authority here: where a tooltip, a
 patch note, or an earlier CraftBuddy note disagrees with the code below, the code
 below wins.
@@ -1894,3 +1895,23 @@ CraftBuddy reads all of these from the live definitions and hardcodes none of th
 ### Condition and harmony flag variables (fixed by PR #31 for 7.2.0)
 
 The crafting variable builder `Ip` (`G:5403125`; `Cp` in 0.7.20) sets `r[zu(E7r(condition ?? 'neutral'))] = 1`, plus `Harmony: <display name>` (`w7r = e => 'Harmony: ' + _6r[e]`, where `_6r` maps `forge` to `Forge Works` and so on) and `Recipe Condition: <name>` flags. Here `E7r = e => 'Condition: ' + zf[e]` (`G:5397897`), `zf` maps neutral/positive/negative/veryPositive/veryNegative to Balanced/Harmonious/Resistant/Brilliant/Corrupted, and `zu` replaces every non-word character with `_`. The variables are therefore `Condition__Harmonious`, `Harmony__Forge_Works`, and so on, matching the recorded native frames in the replay snapshots. The builder already did this in 0.7.20, but no stock data read the flags. 0.7.21's Lanternheart Flame (`G:6521893`) is the first: `onRefine: [createBuff Kindled Brilliance ×1 if Condition__Harmonious, ×3 if Condition__Brilliant]`. CraftBuddy's action frames lacked the flags, so the gate evaluated to 0. PR #31 (merged before the 7.2.0 release) supplies the condition and harmony flags, for the condition in force while the action resolves, to transitions, gain previews and mastery payment projection.
+
+## 22. AFNM 0.7.22 retarget audit (CraftBuddy 7.4.0)
+
+Read-only inspection of the installed Steam build `0.7.22-8d9c30e` (extractor cache key `2031394318-1795825322087`) against `0.7.21-6b1d439` (`2008807644-1794580311541`), plus `afnm-types` `0.7.20 -> 0.7.22`. Offsets are zero-based character positions in the extracted `dist-electron/Game.js` (`G`).
+
+### Crafting engine and ModAPI surface unchanged
+
+The crafting slice reducers (`initCrafting`, `executeTechnique`, `setCraftResult`, `consumePill`, `clearBuffAnimations`, `setCraftingEventSnapshot`, `setCraftingProgress`), crit roll, turn reducer (`nextConditions.shift` at `G:16006231`), cost/stat folds, interceptors, harmony processors, and `window.modAPI` key set are unchanged from 0.7.21. `afnm-types` upgrades cleanly to `0.7.22`.
+
+### Multi-flame equipment (`extraFlameSlots`)
+
+`Purifying Flame` (all tiers, `G:7505085`/`G:7505863`/`G:7506674`) now grants `extraFlameSlots: 1`, and `player.extraFlames` (migrated from legacy `supportFlame` via `Td`/`Ed` at `G:1495596`) allows equipping additional flames. `createPlayerCraftingEntity` (`VQ`, `G:14083134`) folds `[cauldron, ...Td(player)]` into `crafting.player.stats` and `crafting.player.buffs`, so CraftBuddy reads all equipped flames' stats and buffs from the live entity automatically.
+
+### Reagent `maximumRecipeRealm` gating
+
+0.7.22 adds `Abundant Reagent` (`kind: 'reagent'`, `maximumRecipeRealm`, `production: 50` buff, `G:7822746`). Both the native auto-use selector `Grd` (`G:18612354`) and manual quick-access item button disable check `Xod` (`G:18738119`) reject a reagent when `recipeRealm !== undefined && !Hrd(item, recipeRealm)`, where `Hrd` (`G:18611275`) maps `recipeRealm === 'any'` to `'bodyForging'` and requires `realms.indexOf(effectiveRealm) > 0 && <= realms.indexOf(item.maximumRecipeRealm)`. CraftBuddy 7.4.0 mirrors `Hrd` in `isReagentAllowedForRecipeRealm` (`src/modContent/nativeAutoUse.ts`) and enforces it in `projectNativeAutoUse`, `readNativeAutoUseStatus`, and `convertGameItemsToActions` (`src/modContent/craftStateExtraction.ts`).
+
+### Quality cap boost gating
+
+`JDo` (`G:8613176`, called by `$Do` / `GP`) now applies `maxStepsBoost` (`bonusMaximumQuality`) only when `kDo(recipe) === 'quality' || (recipe.customThreshold !== undefined && recipe.customThreshold.threshold > 0)` (`kDo` at `G:8607685`). CraftBuddy delegates cap calculation to `modAPI.utils.getMaxCompletion` and `modAPI.utils.getMaxPerfection` with `maxStepsBoost`, so it inherits this gate automatically.

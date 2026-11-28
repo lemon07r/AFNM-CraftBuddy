@@ -1,6 +1,6 @@
 # Mechanics parity
 
-Current contracts for AFNM **0.7.21**, plus explicit model gaps. Installed-runtime evidence wins over local tests or prose. [Runtime evidence](RUNTIME_EVIDENCE.md#current-state) indexes the audits; [Development](DEVELOPMENT.md#validation-matrix) explains validation.
+Current contracts for AFNM **0.7.22**, plus explicit model gaps. Installed-runtime evidence wins over local tests or prose. [Runtime evidence](RUNTIME_EVIDENCE.md#current-state) indexes the audits; [Development](DEVELOPMENT.md#validation-matrix) explains validation.
 
 ## Evidence and scope
 
@@ -10,7 +10,7 @@ The transition golden pins TypeScript states, legal/illegal actions, buffs/inter
 
 ## Execution contract
 
-The 0.7.17 order, re-audited in 0.7.19 and checked again against 0.7.20 and 0.7.21 (Runtime evidence §20, §21), is:
+The 0.7.17 order, re-audited in 0.7.19 and checked again against 0.7.20, 0.7.21, and 0.7.22 (Runtime evidence §20–§22), is:
 
 1. Pay toxicity, droplets and buff costs.
 2. Capture success chance.
@@ -63,7 +63,7 @@ Technique stability and maximum-stability effects share one action-success branc
 | Illume Crucible seal | `sealedMaxStability` forces normal maximum decay and blocks positive maximum restoration. |
 | Turbid Qi | First stack after the step bump to 100, then every three steps, taxing subsequent actions. |
 | Boost stats | Completion/perfection/stability/Qi boosts affect positive gains after crit with flooring, not costs/max-stability/harmony. Completion Bonus adds **10 `perfectionBoost` per stack** once; skip its generic stat fold to avoid double application. |
-| Quality caps | `bonusMaximumQuality` is summed in `src/modContent/qualityCap.ts` with equations stripped, stacks fixed at one and per-buff floors, then passed to native cap getters as the fourth argument. |
+| Quality caps | `bonusMaximumQuality` is summed in `src/modContent/qualityCap.ts` with equations stripped, stacks fixed at one and per-buff floors, then passed to native cap getters as the fourth argument. 0.7.22 gates those extra steps in the native cap getters on quality-based or custom-threshold recipes. |
 
 ### Crit fast paths
 
@@ -104,7 +104,7 @@ Absent live state seeds from the **current bars**, matching runtime lazy seeding
 - Read live techniques and buffs rather than hardcoding magnitudes; display names use `techniqueDisplayName()`, canonical lookups use internal `name`.
 - Preserve all harmony variants/provenance, cost channels, droplets, buff definitions/state, mastery entries and item state across clones, caches, extraction, replay and worker wire inputs.
 - Native auto-use is the real technique-handler prehook, using the ordinary item reducer/effects. CraftBuddy executes through that UI control when active; direct dispatch would bypass consumption. Manual pills, auto pills and reagents share the per-round counter.
-- Native selection uses inventory/item-name limits, cumulative toxicity and conservative slot-condition handling locally. That conservative projection is not an exact future auto-use simulator.
+- Native selection uses inventory/item-name limits, reagent `maximumRecipeRealm` gating (0.7.22+, `isReagentAllowedForRecipeRealm`), cumulative toxicity and conservative slot-condition handling locally. Quick-access item extraction applies the same `maximumRecipeRealm` check. That conservative projection is not an exact future auto-use simulator.
 - Native condition/cap/precheck paths retain guarded fallbacks. There is no native action-cost wrapper; local costs remain the model. A helper's existence is not adoption.
 - Base overcrit/cap/refinement stats and full buff cycle/growth definitions/state survive extraction, replay, workers and copies. Nonzero base stats partition state/signature keys; all-zero keys and old replay defaults remain compatible. The legacy `usingModApiOvercritHelper` diagnostic remains readable but is always false: the native helper rolls RNG and is not an expectation provider.
 - Redux and polling invalidation compare all three base crit stats independently of bar/buff changes; the processed auto-craft fingerprint includes them too, so stat-only live updates restart search and advance its revision.

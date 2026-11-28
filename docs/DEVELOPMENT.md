@@ -63,7 +63,7 @@ Automatic layout retains HUD avoidance. Drag the panel header to position it, or
 
 The separate localStorage key `craftbuddy_overlay_geometry` stores versioned user intent, not viewport-clamped output: reducing the resolution keeps the panel in bounds, and returning to a larger resolution restores the saved geometry. `src/utils/overlayGeometry.ts` owns pure bounds/drag/resize math; `src/ui/overlayLayoutController.ts` owns pointer capture, frame-coalesced style updates and viewport changes. The harness `?scene=game` uses that same controller with the real window size and optional `tmp/game-assets/crafting-fusion.webp` background (dark gradient fallback).
 
-The panel header is fixed and the body scrolls, so the drag handle and resize grip stay reachable at any height. Controls inside the header (status, Stop, settings) never start a drag (`OVERLAY_NO_DRAG_SELECTOR` in `src/ui/overlayInteraction.ts`).
+The panel header is fixed and the body scrolls, so the drag handle and resize grip stay reachable at any height. Controls inside the header (status, Auto/Stop, settings) never start a drag (`OVERLAY_NO_DRAG_SELECTOR` in `src/ui/overlayInteraction.ts`).
 
 ### Typography and text size
 

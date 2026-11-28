@@ -111,6 +111,13 @@ export interface NativeAutoUseProjectionInput {
   readonly inventory: readonly NativeAutoUseInventoryEntry[];
   /** Resolves the crafting kind of an item; unknown items are not applied. */
   readonly getItemKind?: (itemName: string) => string | undefined;
+  /**
+   * Recipe realm for `maximumRecipeRealm` reagent gating (AFNM 0.7.22+).
+   * When omitted, realm gating is skipped.
+   */
+  readonly recipeRealm?: string;
+  /** Resolves `maximumRecipeRealm` for an item; defaults to the ModAPI item table. */
+  readonly getItemMaximumRecipeRealm?: (itemName: string) => string | undefined;
   /** Scaled per-item toxicity; defaults to 0 so an absent resolver never gates. */
   readonly getItemToxicity?: (itemName: string) => number;
   /**
@@ -129,6 +136,41 @@ export interface NativeAutoUseProjectionInput {
 }
 
 const CRAFTING_ITEM_KINDS = new Set(['pill', 'reagent']);
+
+const CRAFTING_REALM_ORDER = [
+  'mundane',
+  'bodyForging',
+  'meridianOpening',
+  'qiCondensation',
+  'coreFormation',
+  'pillarCreation',
+  'lifeFlourishing',
+  'worldShaping',
+  'innerGenesis',
+  'soulAscension',
+] as const;
+
+/**
+ * Whether a reagent with `maximumRecipeRealm` may be used on `recipeRealm`
+ * (AFNM 0.7.22+ `Hrd` / `Abundant Reagent` gate).
+ */
+export function isReagentAllowedForRecipeRealm(
+  maximumRecipeRealm: string | undefined,
+  recipeRealm: string | undefined,
+): boolean {
+  if (!maximumRecipeRealm || recipeRealm === undefined) {
+    return true;
+  }
+  const effectiveRealm =
+    recipeRealm === 'any' ? 'bodyForging' : recipeRealm;
+  const recipeIndex = (CRAFTING_REALM_ORDER as readonly string[]).indexOf(
+    effectiveRealm,
+  );
+  const maxIndex = (CRAFTING_REALM_ORDER as readonly string[]).indexOf(
+    maximumRecipeRealm,
+  );
+  return recipeIndex > 0 && recipeIndex <= maxIndex;
+}
 
 /**
  * Normalize an item name to the optimizer's `itemName` form.
@@ -203,6 +245,20 @@ function defaultItemKindResolver(itemName: string): string | undefined {
   return typeof kind === 'string' ? kind : undefined;
 }
 
+function defaultItemMaximumRecipeRealmResolver(
+  itemName: string,
+): string | undefined {
+  const items = readRecord(
+    readRecord(
+      readRecord((globalThis as Record<string, unknown>).modAPI)?.gameData,
+    )?.items,
+  );
+  const maximumRecipeRealm = readRecord(items?.[itemName])?.maximumRecipeRealm;
+  return typeof maximumRecipeRealm === 'string'
+    ? maximumRecipeRealm
+    : undefined;
+}
+
 /**
  * Mirror the runtime's slot selection for the current turn.
  *
@@ -228,6 +284,8 @@ export function projectNativeAutoUse(
   }
 
   const getItemKind = input.getItemKind ?? defaultItemKindResolver;
+  const getItemMaximumRecipeRealm =
+    input.getItemMaximumRecipeRealm ?? defaultItemMaximumRecipeRealmResolver;
   const isReagent = (slot: NativeAutoUseSlot | undefined): boolean =>
     slot?.item ? getItemKind(slot.item) === 'reagent' : false;
 
@@ -268,6 +326,16 @@ export function projectNativeAutoUse(
       continue;
     }
     if (kind === 'reagent' && !isFirstStep) {
+      continue;
+    }
+    if (
+      kind === 'reagent' &&
+      input.recipeRealm !== undefined &&
+      !isReagentAllowedForRecipeRealm(
+        getItemMaximumRecipeRealm(itemName),
+        input.recipeRealm,
+      )
+    ) {
       continue;
     }
 
@@ -312,6 +380,8 @@ export function projectNativeAutoUse(
 export interface ReadNativeAutoUseOptions {
   /** Resolves the crafting kind of an item; defaults to the ModAPI item table. */
   readonly getItemKind?: (itemName: string) => string | undefined;
+  /** Resolves `maximumRecipeRealm` for an item; defaults to the ModAPI item table. */
+  readonly getItemMaximumRecipeRealm?: (itemName: string) => string | undefined;
 }
 
 interface StoreLike {
@@ -360,8 +430,13 @@ export function readNativeAutoUseStatus(
   const crafting = readRecord(state.crafting);
   const craftingPlayer = readRecord(crafting?.player);
   const stats = readRecord(craftingPlayer?.stats);
+  const rawRecipeRealm = readRecord(crafting?.recipe)?.realm;
+  const recipeRealm =
+    typeof rawRecipeRealm === 'string' ? rawRecipeRealm : undefined;
   const inventory = readInventory(readRecord(state.inventory)?.items);
   const getItemKind = options.getItemKind ?? defaultItemKindResolver;
+  const getItemMaximumRecipeRealm =
+    options.getItemMaximumRecipeRealm ?? defaultItemMaximumRecipeRealmResolver;
 
   const coveredItemNames = new Set<string>();
   for (const slot of slots) {
@@ -376,6 +451,16 @@ export function readNativeAutoUseStatus(
     }
     const kind = getItemKind(itemName);
     if (!kind || !CRAFTING_ITEM_KINDS.has(kind)) {
+      continue;
+    }
+    if (
+      kind === 'reagent' &&
+      recipeRealm !== undefined &&
+      !isReagentAllowedForRecipeRealm(
+        getItemMaximumRecipeRealm(itemName),
+        recipeRealm,
+      )
+    ) {
       continue;
     }
     coveredItemNames.add(normalizeAutoUseItemName(itemName));

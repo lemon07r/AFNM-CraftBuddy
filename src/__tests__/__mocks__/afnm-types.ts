@@ -21,4 +21,5 @@ export type RecipeHarmonyType =
   | 'formless'
   | 'enhancingEcho'
   | 'eccentricDecree'
-  | 'captivatingCadence';
+  | 'captivatingCadence'
+  | 'returningCycle';

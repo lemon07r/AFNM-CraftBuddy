@@ -1664,6 +1664,7 @@ function updateRecommendation(
     entity,
     inventoryItems,
     readCurrentNativeAutoUseStatus().coveredItemNames,
+    (recipe || lastRecipe)?.realm,
   );
   currentConfig = buildConfigFromEntity(
     entity,
