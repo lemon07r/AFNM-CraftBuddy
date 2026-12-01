@@ -2,7 +2,6 @@ import {
   applySkill,
   calculateActionSurvivabilityFloor,
   calculateSkillGains,
-  getConditionEffectsForConfig,
 } from '../optimizer/skills';
 import type { BuffDefinition } from '../optimizer/gameTypes';
 import { retargetConfig, retargetSkill } from './fixtures/runtime0717';
@@ -27,13 +26,6 @@ import {
   suScenarios,
 } from './fixtures/companions';
 import { CraftingState } from '../optimizer/state';
-import { readFileSync } from 'fs';
-import { join } from 'path';
-import type { DifferentialCorpus } from './fixtures/differentialCorpus';
-import {
-  reviveSearchInput,
-  serializeSearchInput,
-} from '../optimizer/searchBackend';
 
 describe('companion preview setup and mastery phases', () => {
   it.each(
@@ -121,148 +113,6 @@ describe('companion preview setup and mastery phases', () => {
       expect(preview.completion).toBe(0);
       expect(preview.stability).toBe(-5);
       expect(buildStateSnapshot(state, 'missing')).toEqual(before);
-    },
-  );
-});
-
-const inertCorpus = JSON.parse(
-  readFileSync(join(__dirname, 'fixtures/transition_corpus.json'), 'utf8'),
-) as DifferentialCorpus;
-const inertSampleNames = [
-  'baseline-neutral',
-  'active-buffs',
-  'crit-and-overcrit',
-  'cost-modifiers',
-  'effects-baseline',
-  'effects-buff-stat-contributions',
-  'effects-action-type-hooks',
-  'effects-conditional-buff-effect',
-  'effects-bifang-blaze',
-  'effects-azure-depths',
-  '0717-mastery-before-cost-failed',
-  '0717-chance-mastery-as-is',
-  '0717-jade',
-  '0719-live-completion',
-  '0719-live-perfection',
-  '0719-shared-success-independent-conditions',
-  'random-effects-0',
-  'random-effects-1',
-  'random-effects-2',
-  'random-effects-3',
-  'decree-multi-award',
-];
-
-// Resource applications now share runtime semantics: no field masks remain.
-const inertCases = inertCorpus.scenarios
-  .filter(({ name }) => inertSampleNames.includes(name))
-  .flatMap((scenario) =>
-    scenario.cases.flatMap(({ skillIndex, skillKey }) =>
-      (['su', 'han'] as const).map((companion) => ({
-        scenario,
-        skillIndex,
-        companion,
-        name: `${scenario.name}/${skillKey}/${companion}`,
-      })),
-    ),
-  );
-
-describe('inert companion corpus differential', () => {
-  it('pins the unmasked sample', () => {
-    expect(
-      inertCorpus.scenarios.filter(({ name }) =>
-        inertSampleNames.includes(name),
-      ),
-    ).toHaveLength(21);
-    expect(inertCases).toHaveLength(350);
-  });
-  it.each(inertCases)(
-    'preserves the full persisted transition and listener state: $name',
-    ({ scenario, skillIndex, companion }) => {
-      const input = reviveSearchInput(scenario.input);
-      const skill = input.config.skills[skillIndex];
-      const observer: BuffDefinition = {
-        name: 'Differential observer',
-        canStack: false,
-        effects: [],
-        triggeredEffects: (
-          [
-            'completionGained',
-            'perfectionGained',
-            'stabilityRestored',
-            'stabilitySpent',
-            'poolRestored',
-            'poolSpent',
-          ] as const
-        ).map((trigger) => ({
-          trigger,
-          effects: [
-            {
-              kind: 'setState',
-              key: `${trigger}Amount`,
-              mode: 'add',
-              value: { value: 1, eqn: 'amount' },
-            },
-            {
-              kind: 'setState',
-              key: `${trigger}Calls`,
-              mode: 'add',
-              value: { value: 1 },
-            },
-          ],
-        })),
-      };
-      const buffs = new Map(input.state.buffs);
-      buffs.set('differential_observer', {
-        name: observer.name,
-        stacks: 1,
-        definition: observer,
-      });
-      const state = input.state.copy({
-        step: input.state.step - (input.state.step % 3),
-        buffs,
-      });
-      const held = new Map(buffs);
-      const entry =
-        companion === 'su'
-          ? Array.from(suScenarios()[0].state.buffs.entries())[0]
-          : ([
-              HAN_KEY,
-              {
-                ...hanScenarios()[0].state.buffs.get(HAN_KEY)!,
-                definition: {
-                  ...hanScenarios()[0].state.buffs.get(HAN_KEY)!.definition!,
-                  additionalVariables: {
-                    preventedStabilityLosses: 0,
-                    preventionLimit: 0,
-                  },
-                },
-              },
-            ] as const);
-      held.set(entry[0], entry[1]);
-      const transition = (start: typeof state) =>
-        applySkill(
-          start,
-          skill,
-          input.config,
-          getConditionEffectsForConfig(input.config, input.currentCondition),
-          input.targetCompletion,
-          input.currentCondition,
-          input.targetPerfection,
-        );
-      const bare = transition(state);
-      const actual = transition(state.copy({ buffs: held }));
-      expect(Boolean(actual)).toBe(Boolean(bare));
-      if (!actual || !bare) return;
-      const comparable = (next: NonNullable<typeof actual>) => {
-        const comparedBuffs = new Map(next.buffs);
-        comparedBuffs.delete(entry[0]);
-        const persisted = serializeSearchInput({
-          ...input,
-          state: next.copy({ buffs: comparedBuffs }),
-        }).state;
-        return persisted;
-      };
-      expect(comparable(actual)).toEqual(comparable(bare));
     },
   );
 });

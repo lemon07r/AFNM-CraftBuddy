@@ -2,13 +2,13 @@ import {
   DEFAULT_AUTO_CRAFT_POLICY,
   DEFAULT_SETTINGS,
   getSearchConfig,
+  getSettings,
   SEARCH_PRESET_BUDGETS,
   loadSettings,
   resetSettings,
   resolveSearchThreadCount,
   saveSettings,
-  setSearchMaxNodes,
-  setSearchTimeBudget,
+  subscribeSettings,
 } from '../settings';
 import {
   SEARCH_GOAL_PRIORITY_BIAS_MAX,
@@ -205,18 +205,18 @@ describe('settings search budget', () => {
   });
 
   it('clamps search time budget to 100-10000ms', () => {
-    setSearchTimeBudget(20000);
+    saveSettings({ searchTimeBudgetMs: 20000 });
     expect(getSearchConfig().timeBudgetMs).toBe(10000);
 
-    setSearchTimeBudget(1);
+    saveSettings({ searchTimeBudgetMs: 1 });
     expect(getSearchConfig().timeBudgetMs).toBe(100);
   });
 
   it('clamps search max nodes to 1000-5000000', () => {
-    setSearchMaxNodes(10000000);
+    saveSettings({ searchMaxNodes: 10000000 });
     expect(getSearchConfig().maxNodes).toBe(5000000);
 
-    setSearchMaxNodes(100);
+    saveSettings({ searchMaxNodes: 100 });
     expect(getSearchConfig().maxNodes).toBe(1000);
   });
 
@@ -461,5 +461,39 @@ describe('settings search budget', () => {
     const loaded = loadSettings();
 
     expect(loaded.preferredAutoModePolicy).toBe(expected);
+  });
+});
+
+describe('shared settings subscription', () => {
+  beforeEach(() => resetSettings());
+  it('publishes one fresh snapshot per committed change, including compact hotkeys', () => {
+    const listener = jest.fn();
+    const unsubscribe = subscribeSettings(listener);
+    const initial = getSettings();
+    saveSettings({ compactMode: !initial.compactMode });
+    expect(listener).toHaveBeenCalledTimes(1);
+    const afterCommit = getSettings();
+    expect(afterCommit).not.toBe(initial);
+    saveSettings({ compactMode: !afterCommit.compactMode });
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(getSettings()).not.toBe(afterCommit);
+    expect(getSettings().compactMode).toBe(initial.compactMode);
+    unsubscribe();
+    saveSettings({ compactMode: true });
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+  it('preserves both changes from sequential partial settings saves', () => {
+    saveSettings({ compactMode: true });
+    saveSettings({ showForecastedConditions: false });
+    expect(getSettings().compactMode).toBe(true);
+    expect(getSettings().showForecastedConditions).toBe(false);
+  });
+  it('notifies subscribers about load and reset too', () => {
+    const listener = jest.fn();
+    const unsubscribe = subscribeSettings(listener);
+    loadSettings();
+    resetSettings();
+    expect(listener).toHaveBeenCalledTimes(2);
+    unsubscribe();
   });
 });

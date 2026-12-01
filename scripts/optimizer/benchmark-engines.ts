@@ -27,7 +27,8 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { lookaheadSearch } from '../../src/optimizer/search';
-import { getReplaySearchInput } from '../../src/__tests__/__fixtures__/replaySnapshots';
+import { getReplaySearchInput } from '../../src/__tests__/fixtures/replaySnapshots';
+import { reextractReplayTechniques } from '../../src/__tests__/fixtures/reextractReplayTechniques';
 import type { OptimizerReplaySnapshot } from '../../src/modContent/replaySnapshot';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -59,6 +60,10 @@ interface FixtureContract {
   mustRecommendRealAction?: boolean;
   mustRecommendOneOf?: string[];
   mustNotRecommend?: string[];
+  /** Disallowed actions must not appear even as alternatives. */
+  mustNotOffer?: string[];
+  /** Re-extract when the captured roster itself reflects the original bug. */
+  reextractTechniques?: boolean;
   preferredTypes?: string[];
   forbiddenTypes?: string[];
   /**
@@ -157,17 +162,6 @@ const BENCHMARK_CONFIGS: BenchmarkConfig[] = [
     fixedWorkNodes: 2660,
   },
   {
-    id: 'same_budget_legacy_2s',
-    label: 'Same Budget Legacy (48d, 2s, 1M)',
-    lookaheadDepth: 48,
-    searchConfig: {
-      timeBudgetMs: 2000,
-      maxNodes: 1000000,
-      beamWidth: 5,
-    },
-    fixedWorkNodes: 2660,
-  },
-  {
     id: 'legacy_balanced',
     label: 'Legacy Balanced (64d, 4.5s, 2M)',
     lookaheadDepth: 64,
@@ -252,15 +246,6 @@ const FIXTURE_CONTRACTS: FixtureContract[] = [
     notes: 'Low stability: guaranteed stabilization should be preferred.',
   },
   {
-    fixture: 'low-stability-regression',
-    notes:
-      'Post-stabilize: invasive refine should remain lower-ranked alternative.',
-  },
-  {
-    fixture: 'premature-finish-proc-floor',
-    notes: 'Proc-dependent refine line should stay behind safe stabilization.',
-  },
-  {
     fixture: 'user-report-premature-finish-runway',
     notes: 'Live craft must continue with a real roster action.',
     mustRecommendRealAction: true,
@@ -271,21 +256,12 @@ const FIXTURE_CONTRACTS: FixtureContract[] = [
     mustRecommendRealAction: true,
   },
   {
-    fixture: 'user-report-live-workshop-step-1',
-    notes: 'Workshop live step 1: check recommendation quality.',
-  },
-  {
-    fixture: 'user-report-live-workshop-step-2',
-    notes: 'Workshop live step 2: check recommendation quality.',
-  },
-  {
-    fixture: 'user-report-pattern-step-1',
+    fixture: 'user-report-focused-fusion-prereq',
+    reextractTechniques: true,
+    mustRecommendRealAction: true,
+    mustNotOffer: ['focused_fusion'],
     notes:
-      'Inscription pattern step 1: optimizer should not waste inscription blocks.',
-  },
-  {
-    fixture: 'user-report-pattern-step-2',
-    notes: 'Inscription pattern step 2.',
+      'The capture predates extraction of the native Focus cost; re-extract the roster and exclude Focused Fusion without its required buff.',
   },
 ];
 
@@ -301,24 +277,11 @@ function getContractForFixture(
   );
 }
 
-/** Whether a contract checks anything; notes-only contracts do not. */
-function hasAssertions(contract: FixtureContract): boolean {
-  return (
-    !!contract.mustRecommendRealAction ||
-    !!contract.mustRecommendOneOf?.length ||
-    !!contract.mustNotRecommend?.length ||
-    !!contract.preferredTypes?.length ||
-    !!contract.forbiddenTypes?.length ||
-    !!contract.mustRankBefore?.length ||
-    contract.minDepthReached !== undefined
-  );
-}
-
 function evaluateContract(
   result: BenchmarkRunResult,
   contract: FixtureContract | undefined,
 ): { pass: boolean | null; reasons: string[] } {
-  if (!contract || !hasAssertions(contract)) {
+  if (!contract) {
     return { pass: null, reasons: [] };
   }
 
@@ -347,6 +310,10 @@ function evaluateContract(
     if (key && contract.mustNotRecommend.includes(key)) {
       reasons.push(`must NOT recommend ${key}, but did`);
     }
+  }
+
+  for (const key of contract.mustNotOffer ?? []) {
+    if (result.rankedKeys.includes(key)) reasons.push(`must NOT offer ${key}`);
   }
 
   if (contract.preferredTypes && contract.preferredTypes.length > 0) {
@@ -522,6 +489,12 @@ function runBenchmark(options: {
     }
 
     const input = getReplaySearchInput(snapshot);
+    if (contract?.reextractTechniques) {
+      input.config = {
+        ...input.config,
+        skills: reextractReplayTechniques(snapshot),
+      };
+    }
 
     for (const cfg of configsToRun) {
       if (verbose) {
@@ -746,7 +719,7 @@ const hasFlag = (flag: string): boolean => args.includes(flag);
 
 const defaultFixturesDir = path.join(
   __dirname,
-  '../../src/__tests__/__fixtures__/replay-snapshots',
+  '../../src/__tests__/fixtures/replay-snapshots',
 );
 const fixturesDir = getArg('--fixtures') ?? defaultFixturesDir;
 const jsonOutput = getArg('--json') ?? 'tmp/engine-benchmark.json';

@@ -17,12 +17,12 @@ import { findBestSkill } from '../../src/optimizer';
 import {
   getReplaySearchInput,
   loadOptimizerReplaySnapshot,
-} from '../../src/__tests__/__fixtures__/replaySnapshots';
+} from '../../src/__tests__/fixtures/replaySnapshots';
 
 const NODE_BUDGETS = [1500, 6000];
 const FIXTURE_DIR = path.join(
   __dirname,
-  '../../src/__tests__/__fixtures__/replay-snapshots',
+  '../../src/__tests__/fixtures/replay-snapshots',
 );
 
 interface DigestEntry {

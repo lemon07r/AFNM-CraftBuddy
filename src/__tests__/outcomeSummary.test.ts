@@ -10,6 +10,10 @@
 
 import { CraftingState, type CraftingStateData } from '../optimizer/state';
 import { DEFAULT_SKILLS, type OptimizerConfig } from '../optimizer/skills';
+import { AMBITION_BAND_MAX } from '../settings';
+import { bandThreshold } from '../optimizer';
+import { ambitionBandPercent, formatAmbitionBands } from '../ui/ambitionBands';
+import { outcomeBandPips } from '../utils/outcomePresentation';
 import { greedySearch } from '../optimizer/search';
 import type { OutcomeBarStatus, OutcomeProjection } from '../optimizer/search';
 import {
@@ -17,7 +21,6 @@ import {
   buildOutcomeSummary,
   buildSetupSummary,
   formatTechniqueKey,
-  OUTCOME_TIER_LABELS,
 } from '../utils/outcomeSummary';
 
 function createBar(
@@ -270,15 +273,6 @@ describe('buildOutcomeSummary', () => {
     expect(summary!.bars[0].valueLabel).toBe('1.3M');
     expect(summary!.bars[0].nextBandLabel).toBe('+640K to band 2');
   });
-
-  it('covers every tier with a label', () => {
-    expect(Object.values(OUTCOME_TIER_LABELS)).toEqual([
-      'Failed',
-      'Basic',
-      'Perfect',
-      'Sublime',
-    ]);
-  });
 });
 
 describe('buildSetupSummary', () => {
@@ -429,5 +423,61 @@ describe('outcome summary against a real search projection', () => {
     );
     expect(summary.autoFinish.active).toBe(projection!.willAutoFinish);
     expect(summary.harmony!.label).toBe('Forge Works');
+  });
+});
+
+describe('ambition band formatting', () => {
+  it('renders 0 as Auto', () => {
+    expect(formatAmbitionBands(0)).toBe('Auto');
+  });
+
+  it('follows the 1.3x compounding band ladder', () => {
+    expect([1, 2, 3, 4, 5].map(ambitionBandPercent)).toEqual([
+      100, 230, 399, 618, 902,
+    ]);
+  });
+
+  it('reuses the optimizer band ladder instead of its own arithmetic', () => {
+    for (let bands = 0; bands <= AMBITION_BAND_MAX; bands += 1) {
+      expect(ambitionBandPercent(bands)).toBe(bandThreshold(100, bands));
+    }
+  });
+
+  it('shows the band count with its approximate target percentage', () => {
+    expect(formatAmbitionBands(1)).toBe('1 (~100%)');
+    expect(formatAmbitionBands(3)).toBe('3 (~399%)');
+    expect(formatAmbitionBands(AMBITION_BAND_MAX)).toBe(
+      `8 (~${bandThreshold(100, AMBITION_BAND_MAX)}%)`,
+    );
+  });
+});
+
+describe('outcomeBandPips', () => {
+  it('shows reached bands and outlines only the missing requirement', () => {
+    expect(outcomeBandPips({ bands: 1, requiredBands: 3 })).toEqual([
+      'reached',
+      'required',
+      'required',
+    ]);
+  });
+  it('keeps extra bands, even with no requirement', () => {
+    expect(outcomeBandPips({ bands: 3, requiredBands: 2 })).toEqual([
+      'reached',
+      'reached',
+      'reached',
+    ]);
+    expect(outcomeBandPips({ bands: 1, requiredBands: 0 })).toEqual([
+      'reached',
+    ]);
+    expect(outcomeBandPips({ bands: 0, requiredBands: 0 })).toEqual([]);
+  });
+  it('uses text-only above eight and rejects invalid counts', () => {
+    expect(outcomeBandPips({ bands: 8, requiredBands: 1 })).toHaveLength(8);
+    expect(outcomeBandPips({ bands: 1, requiredBands: 9 })).toEqual([]);
+    expect(outcomeBandPips({ bands: 9, requiredBands: 1 })).toEqual([]);
+    for (const bands of [-1, 1.5, NaN, Infinity]) {
+      expect(outcomeBandPips({ bands, requiredBands: 2 })).toEqual([]);
+      expect(outcomeBandPips({ bands: 2, requiredBands: bands })).toEqual([]);
+    }
   });
 });

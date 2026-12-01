@@ -12,7 +12,7 @@ import { retargetConfig, retargetSkill } from './fixtures/runtime0717';
 import {
   freezeSearchClock,
   loadOptimizerReplaySnapshot,
-} from './__fixtures__/replaySnapshots';
+} from './fixtures/replaySnapshots';
 
 describe('0.7.17 replay boundary', () => {
   it.each(['legacy', 'experimental'])(

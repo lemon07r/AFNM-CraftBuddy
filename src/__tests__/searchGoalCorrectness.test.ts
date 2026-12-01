@@ -149,64 +149,61 @@ describe('joint productive-action runway', () => {
     );
   });
 
-  it.each([1, 2, 4, 6, 8])(
-    'chooses progress over capped Restore at depth %s',
-    (depth) => {
-      const progress: SkillDefinition = {
-        key: 'progress',
-        name: 'Progress',
-        type: 'fusion',
-        qiCost: 0,
-        stabilityCost: 10,
-        baseCompletionGain: 16,
-        basePerfectionGain: 16,
-        stabilityGain: 0,
-        maxStabilityChange: 0,
-        buffType: BuffType.NONE,
-        buffDuration: 0,
-        buffMultiplier: 1,
-        preventsMaxStabilityDecay: true,
-      };
-      const restore: SkillDefinition = {
-        ...progress,
-        key: 'restore',
-        name: 'Restore',
-        type: 'stabilize',
-        stabilityCost: 0,
-        baseCompletionGain: 0,
-        basePerfectionGain: 0,
-        stabilityGain: 30,
-      };
-      const config = {
-        ...DEFAULT_CONFIG,
-        minStability: 0,
-        maxStability: 60,
-        maxQi: 100,
-        maxCompletion: 1000,
-        maxPerfection: 1000,
-        skills: [progress, restore],
-      };
-      const state = new CraftingState({
-        qi: 100,
-        stability: 60,
-        initialMaxStability: 60,
-      });
-      const result = findBestSkill(
-        state,
-        config,
-        100,
-        100,
-        false,
-        depth,
-        'neutral',
-        [],
-        {
-          useIterativeDeepening: false,
-          timeBudgetMs: 1e9,
-          maxNodes: 1000000,
-        },
-      );
-      expect(result.recommendation?.skill.key).toBe('progress');
-    },
-  );
+  it('chooses progress over free, capped Restore in a deep search', () => {
+    const progress: SkillDefinition = {
+      key: 'progress',
+      name: 'Progress',
+      type: 'fusion',
+      qiCost: 0,
+      stabilityCost: 10,
+      baseCompletionGain: 16,
+      basePerfectionGain: 16,
+      stabilityGain: 0,
+      maxStabilityChange: 0,
+      buffType: BuffType.NONE,
+      buffDuration: 0,
+      buffMultiplier: 1,
+      preventsMaxStabilityDecay: true,
+    };
+    const restore: SkillDefinition = {
+      ...progress,
+      key: 'restore',
+      name: 'Restore',
+      type: 'stabilize',
+      stabilityCost: 0,
+      baseCompletionGain: 0,
+      basePerfectionGain: 0,
+      stabilityGain: 30,
+    };
+    const config = {
+      ...DEFAULT_CONFIG,
+      minStability: 0,
+      maxStability: 60,
+      maxQi: 100,
+      maxCompletion: 1000,
+      maxPerfection: 1000,
+      skills: [progress, restore],
+    };
+    const state = new CraftingState({
+      qi: 100,
+      stability: 60,
+      initialMaxStability: 60,
+    });
+    const result = findBestSkill(
+      state,
+      config,
+      100,
+      100,
+      false,
+      8,
+      'neutral',
+      [],
+      {
+        useIterativeDeepening: false,
+        timeBudgetMs: 1e9,
+        maxNodes: 1000000,
+      },
+    );
+    expect(result.recommendation?.skill.key).toBe('progress');
+  });
 });

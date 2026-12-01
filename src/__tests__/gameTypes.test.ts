@@ -41,6 +41,14 @@ describe('evalExpression', () => {
     warnSpy.mockRestore();
   });
 
+  it('follows mathjs precedence for powers and unary signs', () => {
+    expect(evalExpression('-2^2', testVariables)).toBe(-4);
+    expect(evalExpression('3 - 2^2', testVariables)).toBe(-1);
+    expect(evalExpression('max(1, -x^2)', { ...testVariables, x: 3 })).toBe(1);
+    expect(evalExpression('2^-1', testVariables)).toBe(0.5);
+    expect(evalExpression('2^3^2', testVariables)).toBe(512);
+  });
+
   it('should reject blocked control-flow keywords', () => {
     const result = evalExpression('while(true){}', testVariables);
     expect(result).toBe(0);

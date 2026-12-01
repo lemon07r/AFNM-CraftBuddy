@@ -277,7 +277,10 @@ describe('Fallen Soulflame fragment triggers', () => {
     const result = applySkill(state, fusionSkill, config);
 
     expect(result).not.toBeNull();
-    expect(result!.completion).toBeCloseTo(SOUL_OF_FUSION_PER_STACK * 12 * 2, 6);
+    expect(result!.completion).toBeCloseTo(
+      SOUL_OF_FUSION_PER_STACK * 12 * 2,
+      6,
+    );
   });
 });
 
@@ -349,7 +352,7 @@ describe('Turbid Qi step accrual', () => {
     expect(result!.getBuffStacks('turbid_qi')).toBe(1);
   });
 
-  it('should never fabricate the buff when the craft is not tracking it', () => {
+  it('spawns Turbid Qi at step >= 100 when the craft is not yet tracking it', () => {
     const state = new CraftingState({
       qi: 194,
       stability: 50,
@@ -359,7 +362,7 @@ describe('Turbid Qi step accrual', () => {
     const result = applySkill(state, skill, config);
 
     expect(result).not.toBeNull();
-    expect(result!.hasBuff('turbid_qi')).toBe(false);
+    expect(result!.getBuffStacks('turbid_qi')).toBe(1);
   });
 });
 

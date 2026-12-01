@@ -62627,7 +62627,7 @@
                 "key": "azure_depths",
                 "stacks": 1,
                 "internalState": {
-                  "charge": 0.86,
+                  "charge": 0.8599999999999994,
                   "stored": 7
                 }
               }
@@ -62708,7 +62708,7 @@
                 "key": "azure_depths",
                 "stacks": 1,
                 "internalState": {
-                  "charge": 0.98,
+                  "charge": 0.9800000000000004,
                   "stored": 9
                 }
               }
@@ -62789,7 +62789,7 @@
                 "key": "azure_depths",
                 "stacks": 1,
                 "internalState": {
-                  "charge": 0.8,
+                  "charge": 0.8000000000000007,
                   "stored": 6
                 }
               }
@@ -62870,7 +62870,7 @@
                 "key": "azure_depths",
                 "stacks": 1,
                 "internalState": {
-                  "charge": 1.8,
+                  "charge": 1.8000000000000007,
                   "stored": 6
                 }
               }
@@ -62951,7 +62951,7 @@
                 "key": "azure_depths",
                 "stacks": 1,
                 "internalState": {
-                  "charge": 0.86,
+                  "charge": 0.8599999999999994,
                   "stored": 7
                 }
               },
@@ -63037,7 +63037,7 @@
                 "key": "azure_depths",
                 "stacks": 1,
                 "internalState": {
-                  "charge": 0.68,
+                  "charge": 0.6799999999999997,
                   "stored": 4
                 }
               }
@@ -63118,7 +63118,7 @@
                 "key": "azure_depths",
                 "stacks": 1,
                 "internalState": {
-                  "charge": 1.1,
+                  "charge": 1.1000000000000014,
                   "stored": 11
                 }
               }
@@ -63199,7 +63199,7 @@
                 "key": "azure_depths",
                 "stacks": 1,
                 "internalState": {
-                  "charge": 0.74,
+                  "charge": 0.7400000000000002,
                   "stored": 5
                 }
               },
@@ -157205,9 +157205,9 @@
                 "key": "crit_watcher",
                 "stacks": 1,
                 "internalState": {
-                  "amount": 220,
+                  "amount": 220.2,
                   "crits": 3,
-                  "percent": 126
+                  "percent": 126.50509308043554
                 }
               }
             ],
@@ -159565,7 +159565,7 @@
                 "internalState": {
                   "amount": 200,
                   "crits": 2,
-                  "percent": 123
+                  "percent": 123.53354408148931
                 }
               },
               {

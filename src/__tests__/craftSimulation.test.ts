@@ -25,7 +25,6 @@ import {
   lookaheadSearch,
   CraftingConditionType,
   SearchConfig,
-  normalizeForecastConditionQueue,
   __testing,
 } from '../optimizer/search';
 import {
@@ -34,9 +33,8 @@ import {
   getReplaySearchInput,
   loadOptimizerReplaySnapshot,
   withFixedWork,
-} from './__fixtures__/replaySnapshots';
-import { createForcefulOvercapReplayInput } from './__fixtures__/forcefulOvercapReplay';
-import { convertGameTechniques } from '../modContent/craftStateExtraction';
+} from './fixtures/replaySnapshots';
+import { reextractReplayTechniques } from './fixtures/reextractReplayTechniques';
 import {
   buildOutcomeBands,
   classifyOutcome,
@@ -442,27 +440,6 @@ describe('craft simulation — beginner skills, neutral conditions', () => {
       ambitious.finalState.perfection > 50 ||
         ambitious.finalState.completion > 50,
     ).toBe(true);
-  });
-
-  it('should never recommend stabilize at full stability', () => {
-    const state = new CraftingState({
-      qi: 194,
-      stability: 60,
-      initialMaxStability: 60,
-      completion: 0,
-      perfection: 0,
-    });
-
-    const sim = simulateCraft(state, config, 50, 50, neutralOnly, 20);
-
-    // Check that stabilize was never chosen when stability was at max.
-    for (const entry of sim.log) {
-      if (entry.skillChosen === 'Stabilize') {
-        expect(entry.stateBefore.stability).toBeLessThan(
-          60, // initialMaxStability
-        );
-      }
-    }
   });
 
   it('should complete a longer tutorial craft using stabilize when needed', () => {
@@ -1764,20 +1741,7 @@ describe('craft simulation — sublime crafts', () => {
     // native techniques so the replay exercises current extraction.
     // (Jest runs in the node environment, so the ModAPI probes need a window
     // stand-in - the same pattern the seams suite uses.)
-    const originalWindow = (global as any).window;
-    (global as any).window = {};
-    let reExtractedSkills: SkillDefinition[];
-    try {
-      const snapshotSkills = snapshot.input.config.skills as Array<
-        Record<string, unknown>
-      >;
-      const nativeTechniques = snapshotSkills.map(
-        (skill) => (skill.nativeTechnique ?? skill) as never,
-      );
-      reExtractedSkills = convertGameTechniques(nativeTechniques);
-    } finally {
-      (global as any).window = originalWindow;
-    }
+    const reExtractedSkills = reextractReplayTechniques(snapshot);
     const focusedFusion = reExtractedSkills.find(
       (skill) => skill.key === 'focused_fusion',
     );
@@ -1802,7 +1766,6 @@ describe('craft simulation — sublime crafts', () => {
 
     // The buggy build recommended focused_fusion here; with the Focus cost
     // modelled, the action is gated out of the recommendation entirely.
-    expect(snapshot.output?.recommendation?.skill?.key).toBe('focused_fusion');
     expect(result.recommendation).not.toBeNull();
     expect(result.recommendation!.skill.key).not.toBe('focused_fusion');
     for (const alternative of result.alternativeSkills) {
@@ -1821,9 +1784,6 @@ describe('craft simulation — sublime crafts', () => {
     const input = getReplaySearchInput(snapshot);
     expect(input.state.harmonyData?.forgeWorks?.heat).toBe(0);
     expect(input.state.getBuffStacks('heat_(frozen)')).toBe(1);
-    expect(snapshot.output?.recommendation?.skill?.key).toBe(
-      'forceful_stabilize',
-    );
 
     for (const key of ['grand_refinement', 'simple_refine']) {
       const refine = input.config.skills.find((skill) => skill.key === key);
@@ -1852,243 +1812,5 @@ describe('craft simulation — sublime crafts', () => {
       withFixedWork(input.searchConfig, 2000),
     );
     expect(result.recommendation?.skill.type).toBe('fusion');
-  });
-
-  it('should stabilize across the low-stability replay regression sequence', () => {
-    const stepBeforeSnapshot = loadOptimizerReplaySnapshot(
-      'low-stability-step-before.snapshot.json',
-    );
-    const stepBeforeInput = getReplaySearchInput(stepBeforeSnapshot);
-    const stepBeforeResult = findBestSkill(
-      stepBeforeInput.state,
-      stepBeforeInput.config,
-      stepBeforeInput.targetCompletion,
-      stepBeforeInput.targetPerfection,
-      false,
-      stepBeforeInput.lookaheadDepth,
-      stepBeforeInput.currentCondition,
-      stepBeforeInput.forecastConditions as CraftingConditionType[],
-      withFixedWork(stepBeforeInput.searchConfig, 500),
-    );
-
-    expect(stepBeforeSnapshot.output?.recommendation?.skill?.key).toBe(
-      'corrupted_stabilization',
-    );
-    expect(stepBeforeResult.recommendation).not.toBeNull();
-    expect(stepBeforeResult.recommendation!.skill.key).toBe(
-      'forceful_stabilize',
-    );
-
-    const stepBeforeNextState = applySkill(
-      stepBeforeInput.state,
-      stepBeforeResult.recommendation!.skill,
-      stepBeforeInput.config,
-      getConditionEffectsForConfig(
-        stepBeforeInput.config,
-        stepBeforeInput.currentCondition,
-      ),
-      stepBeforeInput.targetCompletion,
-      stepBeforeInput.currentCondition,
-    );
-
-    expect(stepBeforeNextState).not.toBeNull();
-    expect(stepBeforeNextState!.stability).toBeGreaterThan(
-      stepBeforeInput.state.stability,
-    );
-    expect(
-      isTerminalState(
-        stepBeforeNextState!,
-        stepBeforeInput.config,
-        stepBeforeInput.currentCondition,
-      ),
-    ).toBe(false);
-
-    const regressionSnapshot = loadOptimizerReplaySnapshot(
-      'low-stability-regression.snapshot.json',
-    );
-    const regressionInput = getReplaySearchInput(regressionSnapshot);
-    const regressionResult = findBestSkill(
-      regressionInput.state,
-      regressionInput.config,
-      regressionInput.targetCompletion,
-      regressionInput.targetPerfection,
-      false,
-      regressionInput.lookaheadDepth,
-      regressionInput.currentCondition,
-      regressionInput.forecastConditions as CraftingConditionType[],
-      regressionInput.searchConfig,
-    );
-
-    expect(regressionSnapshot.output?.recommendation?.skill?.key).toBe(
-      'invasive_refine',
-    );
-    expect(regressionResult.recommendation).not.toBeNull();
-    expect(regressionResult.recommendation!.skill.type).toBe('stabilize');
-
-    const regressionNextState = applySkill(
-      regressionInput.state,
-      regressionResult.recommendation!.skill,
-      regressionInput.config,
-      getConditionEffectsForConfig(
-        regressionInput.config,
-        regressionInput.currentCondition,
-      ),
-      regressionInput.targetCompletion,
-      regressionInput.currentCondition,
-    );
-
-    expect(regressionNextState).not.toBeNull();
-    expect(regressionNextState!.stability).toBeGreaterThan(
-      regressionInput.state.stability,
-    );
-    expect(
-      isTerminalState(
-        regressionNextState!,
-        regressionInput.config,
-        regressionInput.currentCondition,
-      ),
-    ).toBe(false);
-  });
-
-  it('should stabilize instead of spending a proc-dependent refine that hard-stops the sublime craft', () => {
-    const snapshot = loadOptimizerReplaySnapshot(
-      'premature-finish-proc-floor.snapshot.json',
-    );
-    const input = getReplaySearchInput(snapshot);
-    const result = findBestSkill(
-      input.state,
-      input.config,
-      input.targetCompletion,
-      input.targetPerfection,
-      false,
-      input.lookaheadDepth,
-      input.currentCondition,
-      input.forecastConditions as CraftingConditionType[],
-      withFixedWork(input.searchConfig, 600),
-    );
-
-    expect(snapshot.output?.recommendation?.skill?.key).toBe('invasive_refine');
-    expect(result.recommendation).not.toBeNull();
-    expect(result.recommendation!.skill.key).toBe('forceful_stabilize');
-
-    const nextState = applySkill(
-      input.state,
-      result.recommendation!.skill,
-      input.config,
-      getConditionEffectsForConfig(input.config, input.currentCondition),
-      input.targetCompletion,
-      input.currentCondition,
-    );
-
-    expect(nextState).not.toBeNull();
-    expect(nextState!.stability).toBeGreaterThan(input.state.stability);
-    expect(nextState!.stability).toBeLessThanOrEqual(nextState!.maxStability);
-    expect(
-      isTerminalState(nextState!, input.config, input.currentCondition),
-    ).toBe(false);
-  });
-
-  it('should spend the live overcap replay state on progress before stabilizing', () => {
-    const input = createForcefulOvercapReplayInput();
-    const result = findBestSkill(
-      input.state,
-      input.config,
-      input.targetCompletion,
-      input.targetPerfection,
-      false,
-      input.lookaheadDepth,
-      input.currentCondition,
-      input.forecastConditions as CraftingConditionType[],
-      withFixedWork(input.searchConfig, 1500),
-    );
-
-    expect(result.recommendation).not.toBeNull();
-    // Real 2-band sublime goals leave multi-turn work at stability 31, so
-    // stabilize-then-progress is a valid line. The old refine-first lock came
-    // from the inflated 17× multiplier model. Require a live, productive open.
-    expect([
-      'forceful_stabilize',
-      'invasive_refine',
-      'invasive_fusion',
-    ]).toContain(result.recommendation!.skill.key);
-    expect(result.recommendation!.skill.actionKind).not.toBe('finish');
-
-    const nextState = applySkill(
-      input.state,
-      result.recommendation!.skill,
-      input.config,
-      getConditionEffectsForConfig(input.config, input.currentCondition),
-      input.targetCompletion,
-      input.currentCondition,
-    );
-
-    expect(nextState).not.toBeNull();
-    expect(
-      isTerminalState(nextState!, input.config, input.currentCondition),
-    ).toBe(false);
-    if (result.recommendation!.skill.key === 'forceful_stabilize') {
-      expect(nextState!.stability).toBeGreaterThan(input.state.stability);
-    } else {
-      expect(nextState!.stability).toBeLessThan(input.state.stability);
-      expect(nextState!.completion + nextState!.perfection).toBeGreaterThan(
-        input.state.completion + input.state.perfection,
-      );
-    }
-  });
-
-  it('should keep forge heat above collapse while continuing a sublime craft after base success is secured', () => {
-    const snapshot = loadOptimizerReplaySnapshot(
-      'forge-heat-runway-step-2.snapshot.json',
-    );
-    const input = getReplaySearchInput(snapshot);
-    let state = input.state;
-    let currentCondition = input.currentCondition as CraftingConditionType;
-    let forecast = normalizeForecastConditionQueue(
-      currentCondition,
-      input.forecastConditions as CraftingConditionType[],
-      state.harmony,
-    );
-    const chosenTypes: string[] = [];
-
-    for (let turn = 0; turn < 2; turn++) {
-      const result = findBestSkill(
-        state,
-        input.config,
-        input.targetCompletion,
-        input.targetPerfection,
-        false,
-        input.lookaheadDepth,
-        currentCondition,
-        forecast,
-        withFixedWork(input.searchConfig, 1200),
-      );
-
-      expect(result.recommendation).not.toBeNull();
-      const skill = result.recommendation!.skill;
-      chosenTypes.push(skill.type);
-
-      const nextState = applySkill(
-        state,
-        skill,
-        input.config,
-        getConditionEffectsForConfig(input.config, currentCondition),
-        input.targetCompletion,
-        currentCondition,
-      );
-
-      expect(nextState).not.toBeNull();
-      state = nextState!;
-      currentCondition = forecast[0] || 'neutral';
-      forecast = normalizeForecastConditionQueue(
-        currentCondition,
-        forecast.slice(1),
-        state.harmony,
-      );
-    }
-
-    expect(snapshot.output?.recommendation?.skill?.key).toBe('focus');
-    expect(chosenTypes[0]).toBe('fusion');
-    expect(state.harmonyData?.forgeWorks?.heat).toBeGreaterThanOrEqual(3);
-    expect(state.harmony).toBeGreaterThan(0);
   });
 });

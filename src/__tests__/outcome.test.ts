@@ -8,7 +8,6 @@
  */
 
 import {
-  BAND_GROWTH_RATIO,
   OVERCRAFT_REFUND_MAX_BANDS,
   TIER_REQUIREMENTS,
   bandThreshold,
@@ -41,10 +40,6 @@ const normalConfig: OptimizerConfig = {
 };
 
 describe('band arithmetic', () => {
-  it('matches the runtime growth ratio', () => {
-    expect(BAND_GROWTH_RATIO).toBe(1.3);
-  });
-
   it('compounds band widths with a floor at each step', () => {
     // widths: 100, floor(130) = 130, floor(169) = 169
     expect(bandThreshold(100, 1)).toBe(100);

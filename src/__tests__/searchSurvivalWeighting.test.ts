@@ -25,7 +25,7 @@ import {
   freezeSearchClock,
   getReplaySearchInput,
   loadOptimizerReplaySnapshot,
-} from './__fixtures__/replaySnapshots';
+} from './fixtures/replaySnapshots';
 
 freezeSearchClock();
 

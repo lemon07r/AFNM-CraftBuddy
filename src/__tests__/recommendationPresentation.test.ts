@@ -18,6 +18,13 @@ import {
   resolveHeaderAutoControl,
   rotationDisplayNames,
 } from '../utils/recommendationPresentation';
+import {
+  CraftingState,
+  DEFAULT_CONFIG,
+  getBlockedSkillReasons,
+  lookaheadSearch,
+  techniqueDisplayName,
+} from '../optimizer';
 import { DEFAULT_SETTINGS } from '../settings';
 import { createDefaultAutoCraftUiState } from '../settings/autoCraft';
 
@@ -435,5 +442,84 @@ describe('resolveHeaderAutoControl', () => {
       mode: 'start',
       disabled: true,
     });
+  });
+});
+
+describe('follow-up game labels', () => {
+  it.each([1, 10000])(
+    'preserves the display name through search and the Then fallback with a %s-node budget',
+    (maxNodes) => {
+      const result = lookaheadSearch(
+        new CraftingState({ qi: 100, stability: 50, initialMaxStability: 60 }),
+        {
+          ...DEFAULT_CONFIG,
+          skills: [
+            {
+              ...DEFAULT_SKILLS[0],
+              key: 'renamed_technique',
+              name: 'Internal technique',
+              displayName: 'Game technique',
+              qiCost: 0,
+            },
+          ],
+        },
+        100000,
+        100000,
+        3,
+        'neutral',
+        [],
+        { maxNodes, timeBudgetMs: 1000 },
+      );
+      expect(result.recommendation?.followUpSkill).toMatchObject({
+        name: 'Internal technique',
+        displayName: 'Game technique',
+      });
+      expect(
+        planDisplayContent({
+          ...result,
+          optimalRotation: undefined,
+          optimalRotationLabels: undefined,
+        }).followUp,
+      ).toBe('Game technique');
+    },
+  );
+});
+
+describe('blocked technique display names', () => {
+  it.each([
+    ['qi', new CraftingState({ qi: 0, stability: 50 })],
+    ['stability', new CraftingState({ qi: 100, stability: 0 })],
+    [
+      'cooldown',
+      new CraftingState({
+        qi: 100,
+        stability: 50,
+        cooldowns: new Map([['false_fusion', 2]]),
+      }),
+    ],
+  ])('carries the game label through a %s blocked reason', (reason, state) => {
+    const [blocked] = getBlockedSkillReasons(state, {
+      ...DEFAULT_CONFIG,
+      skills: [
+        {
+          ...DEFAULT_SKILLS[0],
+          key: 'false_fusion',
+          name: 'False Fusion',
+          displayName: 'Strive for Completion',
+          qiCost: 10,
+        },
+      ],
+    });
+    expect(blocked).toMatchObject({
+      skillName: 'False Fusion',
+      displayName: 'Strive for Completion',
+      reason,
+    });
+    expect(
+      techniqueDisplayName({
+        name: blocked.skillName,
+        displayName: blocked.displayName,
+      }),
+    ).toBe('Strive for Completion');
   });
 });

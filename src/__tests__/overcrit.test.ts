@@ -289,8 +289,8 @@ describe('0.7.20 crit transition and trigger boundaries', () => {
     expect(result.perfection).toBe(10);
     const internal = result.buffs.get('new_listener')?.internalState;
     expect(internal?.received).toBe(100);
-    // setState Scaling floors values above ten, including this percentage.
-    expect(internal?.percent).toBe(Math.floor(100 / 1.3));
+    // setState uses ignoreFloor=true in AFNM, preserving fractional percentages above 10.
+    expect(internal?.percent).toBeCloseTo(100 / 1.3, 10);
     expect(internal?.poolSpent).toBeUndefined();
     expect(internal?.stabilitySpent).toBeUndefined();
   });

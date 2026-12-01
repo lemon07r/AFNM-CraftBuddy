@@ -6,14 +6,17 @@ import {
   resolveSublimeCraftState,
   shouldUseCapAsTargetFallback,
 } from '../modContent/craftingContext';
+import { HARMONY_TYPES } from '../optimizer/harmonyRegistry';
 
 describe('crafting context resolution', () => {
-  it('normalizes all seven harmony types', () => {
-    expect(normalizeCraftingType(' Forge ')).toBe('forge');
-    expect(normalizeCraftingType('ALCHEMICAL')).toBe('alchemical');
-    expect(normalizeCraftingType('formless')).toBe('formless');
-    expect(normalizeCraftingType('enhancingecho')).toBe('enhancingEcho');
-    expect(normalizeCraftingType('eccentricDecree')).toBe('eccentricDecree');
+  it('normalizes case and whitespace for every registered harmony type', () => {
+    for (const type of HARMONY_TYPES) {
+      expect(normalizeCraftingType(type)).toBe(type);
+      expect(normalizeCraftingType(` ${type.toUpperCase()} `)).toBe(type);
+    }
+  });
+
+  it('rejects unknown and missing harmony types', () => {
     expect(normalizeCraftingType('equipment')).toBeUndefined();
     expect(normalizeCraftingType(undefined)).toBeUndefined();
   });
@@ -86,7 +89,7 @@ describe('crafting context resolution', () => {
     });
   });
 
-  it('infers sublime crafts from live recipe outputs and cap multipliers', () => {
+  it('does not false-positive normal overcraftable live recipes as sublime when isSublimeCraft is omitted', () => {
     const recipe = {
       sublimeItem: { kind: 'artefact' },
       canOvercraft: true,
@@ -102,10 +105,29 @@ describe('crafting context resolution', () => {
         maxPerfectionCap: 100,
       }),
     ).toEqual({
+      isSublimeCraft: false,
+      sublimeTargetMultiplier: 1,
+      isEquipmentCraft: false,
+      signals: [],
+      complexityMultiplier: 1,
+    });
+  });
+
+  it('infers sublime crafts from cap multipliers when no live recipe object is present', () => {
+    expect(
+      resolveSublimeCraftState({
+        recipe: undefined,
+        recipeStats: undefined,
+        targetCompletion: 100,
+        targetPerfection: 100,
+        maxCompletionCap: 200,
+        maxPerfectionCap: 100,
+      }),
+    ).toEqual({
       isSublimeCraft: true,
       sublimeTargetMultiplier: 2,
       isEquipmentCraft: false,
-      signals: ['sublimeOutput', 'capMultiplier'],
+      signals: ['capMultiplier'],
       complexityMultiplier: 1,
     });
   });
@@ -156,7 +178,7 @@ describe('crafting context resolution', () => {
       isSublimeCraft: false,
       sublimeTargetMultiplier: 1,
       isEquipmentCraft: false,
-      signals: ['sublimeOutput'],
+      signals: [],
       complexityMultiplier: 1,
     });
   });

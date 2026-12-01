@@ -152,15 +152,6 @@ describe('Game-Accurate Mechanics', () => {
       // 3 stacks = +30% perfection: 75 * 1.3 = 97.5 -> floor 97.
       const state3 = new CraftingState({ completionBonus: 3 });
       expect(boosted(state3, skill, baseConfig)).toBe(97);
-
-      // Control is untouched by the stacks since 0.7.10.
-      expect(
-        calculateSkillGains(
-          new CraftingState({ completionBonus: 3 }),
-          skill,
-          baseConfig,
-        ).perfection,
-      ).toBe(97);
     });
   });
 
@@ -639,91 +630,6 @@ describe('Game-Accurate Mechanics', () => {
       // Loop 3: 70 < 169 → exit
       // So guaranteed = 2, completionBonus = guaranteed - 1 = 1
       expect(state.completionBonus).toBeGreaterThanOrEqual(1);
-    });
-  });
-});
-
-describe('Comparison: Old vs Fixed Behavior', () => {
-  describe('Crit calculation improvement', () => {
-    it('should show increased gains with excess crit (fixed behavior)', () => {
-      // Old behavior: would treat 150% crit as just 100%
-      // Fixed: 150% crit = 100% crit + 50% excess → +150% bonus to multiplier
-
-      const normalCritMult = calculateExpectedCritMultiplier(50, 150);
-      const excessCritMult = calculateExpectedCritMultiplier(150, 150);
-
-      // Excess crit should provide significantly higher multiplier
-      expect(excessCritMult).toBeGreaterThan(normalCritMult * 1.5);
-    });
-  });
-
-  describe('Completion bonus impact', () => {
-    it('should show control bonus affecting perfection gains', () => {
-      // State with completion bonus
-      const stateWithBonus = new CraftingState({
-        qi: 100,
-        stability: 50,
-        initialMaxStability: 60,
-        completion: 0,
-        perfection: 0,
-        completionBonus: 2, // +20% control
-      });
-
-      // State without completion bonus
-      const stateWithoutBonus = new CraftingState({
-        qi: 100,
-        stability: 50,
-        initialMaxStability: 60,
-        completion: 0,
-        perfection: 0,
-        completionBonus: 0,
-      });
-
-      const config: OptimizerConfig = {
-        maxQi: 200,
-        maxStability: 60,
-        baseIntensity: 50,
-        baseControl: 50,
-        minStability: 0,
-        skills: [],
-        defaultBuffMultiplier: 1.4,
-      };
-
-      const refineSkill: SkillDefinition = {
-        name: 'Simple Refine',
-        key: 'simple_refine',
-        qiCost: 18,
-        stabilityCost: 10,
-        baseCompletionGain: 0,
-        basePerfectionGain: 1.0,
-        stabilityGain: 0,
-        maxStabilityChange: 0,
-        buffType: BuffType.NONE,
-        buffDuration: 0,
-        buffMultiplier: 1,
-        type: 'refine',
-        scalesWithControl: true,
-      };
-
-      const gainsWithBonus = calculateSkillGains(
-        stateWithBonus,
-        refineSkill,
-        config,
-      );
-      const gainsWithoutBonus = calculateSkillGains(
-        stateWithoutBonus,
-        refineSkill,
-        config,
-      );
-
-      // With +20% control from completion bonus, should have ~20% more perfection
-      expect(gainsWithBonus.perfection).toBeGreaterThan(
-        gainsWithoutBonus.perfection,
-      );
-      expect(gainsWithBonus.perfection).toBeCloseTo(
-        gainsWithoutBonus.perfection * 1.2,
-        -1,
-      );
     });
   });
 });

@@ -170,10 +170,15 @@ describe('craftStateExtraction: observed maximum stability', () => {
 describe('craftStateExtraction: buff info', () => {
   it('reads control and intensity buff durations off live buffs', () => {
     const info = extractBuffInfo([
-      { name: 'Control Up', stacks: 3 },
+      { name: 'Control Up', stacks: 3, stats: { control: { value: 0.5 } } },
+      { name: 'Inner Fire', stacks: 2, stats: { intensity: { value: 0.25 } } },
     ] as unknown as CraftingBuff[]);
-    expect(info.controlBuffTurns).toBeGreaterThanOrEqual(0);
-    expect(info.controlBuffMultiplier).toBeGreaterThan(1);
+    expect(info).toEqual({
+      controlBuffTurns: 3,
+      intensityBuffTurns: 2,
+      controlBuffMultiplier: 1.5,
+      intensityBuffMultiplier: 1.25,
+    });
   });
 
   it('returns the neutral shape when there are no buffs', () => {
@@ -407,22 +412,23 @@ describe('craftStateExtraction: native technique buff gates', () => {
     expect(skills[0].buffCost).toEqual({ buffName: 'focus', amount: 1 });
   });
 
-  it('keeps effect-scanned buff gates when no native field exists', () => {
+  it('does not fabricate a pre-action buffCost from an in-effects consumeBuff', () => {
     const payload = {
       ...focusedFusionPayload,
       buffCost: undefined,
       effects: [
         {
           kind: 'consumeBuff',
-          buff: { name: 'Pressure' },
-          stacks: { value: 2 },
+          buff: { name: 'Stellar Energy' },
+          stacks: { value: 1, scaling: 'Stellar Energy' },
         },
       ],
     };
     const skills = convertGameTechniques([
       payload,
     ] as unknown as CraftingTechnique[]);
-    expect(skills[0].buffCost).toEqual({ buffName: 'pressure', amount: 2 });
+    expect(skills[0].buffCost).toBeUndefined();
+    expect(skills[0].isDisciplinedTouch).toBe(false);
   });
 });
 

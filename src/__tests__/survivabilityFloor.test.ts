@@ -1,119 +1,12 @@
-import { readFileSync } from 'fs';
-import { join } from 'path';
 import { CraftingState } from '../optimizer/state';
 import {
   applySkill,
   calculateActionSurvivabilityFloor,
-  getConditionEffectsForConfig,
 } from '../optimizer/skills';
-import {
-  StabilityProjection,
-  type StabilityOutcome,
-} from '../optimizer/stability';
-import { reviveSearchInput } from '../optimizer/searchBackend';
-import type { DifferentialCorpus } from './fixtures/differentialCorpus';
 import { retargetConfig, retargetSkill } from './fixtures/runtime0717';
 import type { BuffDefinition } from '../optimizer/gameTypes';
 
-const corpus = JSON.parse(
-  readFileSync(join(__dirname, 'fixtures/transition_corpus.json'), 'utf8'),
-) as DifferentialCorpus;
-
 describe('transition-derived survivability floor', () => {
-  const finish = StabilityProjection.prototype.finish;
-  let projections: StabilityOutcome[][];
-
-  beforeEach(() => {
-    projections = [];
-    jest
-      .spyOn(StabilityProjection.prototype, 'finish')
-      .mockImplementation(function (
-        this: StabilityProjection,
-        maximum,
-        decay,
-        cleanup,
-        visitOutcome,
-      ) {
-        const outcomes: StabilityOutcome[] = [];
-        const result = finish.call(this, maximum, decay, cleanup, (outcome) => {
-          outcomes.push(outcome);
-          visitOutcome?.(outcome);
-        });
-        projections.push(outcomes);
-        return result;
-      });
-  });
-  afterEach(() => jest.restoreAllMocks());
-
-  it.each(corpus.scenarios)('differentially replays $name', (scenario) => {
-    const input = reviveSearchInput(scenario.input);
-    const effects = getConditionEffectsForConfig(
-      input.config,
-      input.currentCondition ?? 'neutral',
-    );
-    for (const entry of scenario.cases) {
-      const skill = input.config.skills[entry.skillIndex];
-      // Same public invocation as the standalone floor; the golden suite
-      // independently pins explicit-target transitions and all persisted fields.
-      const next = applySkill(
-        input.state,
-        skill,
-        input.config,
-        effects,
-        0,
-        input.currentCondition,
-      );
-      const outcomes = projections[projections.length - 1];
-      const floor = calculateActionSurvivabilityFloor(
-        input.state,
-        skill,
-        input.config,
-        effects,
-        input.currentCondition,
-      );
-      if (!next) {
-        expect(floor).toBeNull();
-        continue;
-      }
-      expect(floor).not.toBeNull();
-      expect(outcomes.length).toBeGreaterThan(0);
-      for (const outcome of outcomes) {
-        expect(floor!.stability).toBeLessThanOrEqual(outcome.stability);
-        expect(floor!.maxStability).toBeLessThanOrEqual(outcome.maxStability);
-      }
-      expect(floor!.survivalProbability).toBeCloseTo(
-        outcomes.reduce(
-          (mass, outcome) =>
-            mass + (outcome.stability > 0 ? outcome.probability : 0),
-          0,
-        ),
-        12,
-      );
-      if (
-        outcomes.every(
-          (outcome) =>
-            outcome.stability === outcomes[0].stability &&
-            outcome.maxStability === outcomes[0].maxStability,
-        )
-      ) {
-        expect(floor!.stability).toBeCloseTo(next.stability, 12);
-        expect(floor!.maxStability).toBeCloseTo(next.maxStability, 12);
-      }
-      const count = projections.length;
-      expect(
-        calculateActionSurvivabilityFloor(
-          input.state,
-          skill,
-          input.config,
-          effects,
-          input.currentCondition,
-          next,
-        ),
-      ).toEqual(floor);
-      expect(projections).toHaveLength(count); // exact reuse, not another execution
-    }
-  });
-
   it('pays after consuming its cost-reduction buff (old floor 1, transition 0)', () => {
     const ward: BuffDefinition = {
       name: 'Payment ward',

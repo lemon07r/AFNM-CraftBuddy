@@ -9,8 +9,13 @@ import {
   type SearchBackendInput,
 } from '../optimizer';
 import type { SearchResult, SkillRecommendation } from '../optimizer/search';
+import type {
+  SearchWorkerRequest,
+  SearchWorkerResponse,
+} from '../optimizer/searchBackend';
 import type { SkillDefinition } from '../optimizer/skills';
 import {
+  cancelSearchBackendPool,
   getSearchBackendStatus,
   probeSearchWorkerCapability,
   requestWorkerSearch,
@@ -20,24 +25,20 @@ import {
   freezeSearchClock,
   getReplaySearchInput,
   loadOptimizerReplaySnapshot,
-} from './__fixtures__/replaySnapshots';
+} from './fixtures/replaySnapshots';
+
+jest.mock('../worker/generated/searchWorker.js', () => ({
+  __esModule: true,
+  default: '/* worker bundle */',
+}));
 
 freezeSearchClock();
 
+// These cover different wire shapes beyond the exhaustive state-field check:
+// Forge heat and buffs, Alchemical charges/masteries, and Resonance attunement.
 const REPLAY_FIXTURES = [
-  'forge-heat-runway-step-2.snapshot.json',
   'forge-heat-runway-step-3.snapshot.json',
-  'low-stability-regression.snapshot.json',
-  'low-stability-step-before.snapshot.json',
-  'premature-finish-proc-floor.snapshot.json',
-  'skyfall-bow-heat-regression.snapshot.json',
   'user-report-alchemical-sequence.snapshot.json',
-  'user-report-fairy-recovery.snapshot.json',
-  'user-report-live-workshop-step-1.snapshot.json',
-  'user-report-live-workshop-step-2.snapshot.json',
-  'user-report-pattern-step-1.snapshot.json',
-  'user-report-pattern-step-2.snapshot.json',
-  'user-report-premature-finish-runway.snapshot.json',
   'user-report-resonance-regression.snapshot.json',
 ];
 
@@ -118,7 +119,7 @@ describe('searchBackend wire format', () => {
   const PARITY_BUDGET = { timeBudgetMs: 120000, maxNodes: 500 };
 
   it.each(REPLAY_FIXTURES)(
-    'round-trips %s to a byte-identical recommendation',
+    'preserves %s ranking and scores across the wire',
     (fixture) => {
       const input = toBackendInput(fixture, PARITY_BUDGET);
       const direct = runSearchBackendInput(input);
@@ -126,8 +127,6 @@ describe('searchBackend wire format', () => {
       // Simulate the worker hop: serialize, then cross a structured-clone
       // boundary (JSON is the strictest plain-data approximation), then revive.
       const plain = serializeSearchInput(input);
-      expect(plain.searchConfig.transpositionCache).toBeUndefined();
-      expect(plain.searchConfig.shouldAbort).toBeUndefined();
       const revived = reviveSearchInput(JSON.parse(JSON.stringify(plain)));
       const overTheWire = runSearchBackendInput(revived);
 
@@ -150,10 +149,13 @@ describe('searchBackend wire format', () => {
   );
 
   it('drops the in-process transposition cache and abort hook from the wire', () => {
-    const input = toBackendInput('user-report-pattern-step-1.snapshot.json', {
-      transpositionCache: new Map(),
-      shouldAbort: () => false,
-    } as unknown as Record<string, unknown>);
+    const input = toBackendInput(
+      'user-report-resonance-regression.snapshot.json',
+      {
+        transpositionCache: new Map(),
+        shouldAbort: () => false,
+      } as unknown as Record<string, unknown>,
+    );
     const plain = serializeSearchInput(input);
     expect('transpositionCache' in plain.searchConfig).toBe(false);
     expect('shouldAbort' in plain.searchConfig).toBe(false);
@@ -292,10 +294,10 @@ describe('mergePartitionedResults', () => {
     // Quality ratings recompute over the merged range (best 100, worst 0).
     expect(merged.recommendation?.qualityRating).toBe(100);
     expect(merged.alternativeSkills[1].qualityRating).toBe(0);
-    // Metrics aggregate: sums for work counters, max for frontier markers.
+    // Metrics sum work; common depth is only as deep as the shallowest live partition.
     expect(merged.searchMetrics?.nodesExplored).toBe(30);
     expect(merged.searchMetrics?.cacheHits).toBe(5);
-    expect(merged.searchMetrics?.depthReached).toBe(6);
+    expect(merged.searchMetrics?.depthReached).toBe(4);
   });
 
   it('breaks score ties by skill key for deterministic ordering', () => {
@@ -443,6 +445,9 @@ describe('mergePartitionedResults', () => {
     const live = makePartial([['a', 1]], { nodes: 1, hits: 0, depth: 1 });
     expect(mergePartitionedResults([empty, empty]).isTerminal).toBe(true);
     expect(mergePartitionedResults([empty, live]).isTerminal).toBe(false);
+    expect(
+      mergePartitionedResults([empty, live]).searchMetrics?.depthReached,
+    ).toBe(1);
   });
 });
 
@@ -452,12 +457,14 @@ describe('search backend client fallback', () => {
   });
 
   it('reports the sync fallback when blob workers are unavailable', async () => {
-    // Jest runs in Node without Worker/Blob URLs, and the bundle stub is an
-    // empty string, so the probe must fail and the caller must fall back.
-    const input = toBackendInput('user-report-pattern-step-1.snapshot.json', {
-      timeBudgetMs: 120000,
-      maxNodes: 500,
-    });
+    // Jest runs in Node without a global Worker, so the probe must fail.
+    const input = toBackendInput(
+      'user-report-resonance-regression.snapshot.json',
+      {
+        timeBudgetMs: 120000,
+        maxNodes: 500,
+      },
+    );
 
     const outcome = await requestWorkerSearch({
       epoch: 1,
@@ -487,5 +494,181 @@ describe('search backend client fallback', () => {
     await expect(probeSearchWorkerCapability()).resolves.toBe(false);
     await expect(probeSearchWorkerCapability()).resolves.toBe(false);
     expect(getSearchBackendStatus().probe).toBe('failed');
+  });
+});
+
+describe('search backend client epochs', () => {
+  class FakeWorker {
+    static instances: FakeWorker[] = [];
+    static failSpawn = false;
+    onmessage?: (event: { data: SearchWorkerResponse }) => void;
+    readonly requests: SearchWorkerRequest[] = [];
+
+    constructor() {
+      if (FakeWorker.failSpawn) throw new Error('spawn failed');
+      FakeWorker.instances.push(this);
+    }
+
+    postMessage(request: SearchWorkerRequest): void {
+      this.requests.push(request);
+    }
+
+    terminate(): void {}
+
+    reply(data: SearchWorkerResponse): void {
+      this.onmessage?.({ data });
+    }
+  }
+
+  const input = serializeSearchInput(
+    toBackendInput('user-report-resonance-regression.snapshot.json', {}),
+  );
+  const request = (epoch: number, threads = 1) =>
+    requestWorkerSearch({
+      epoch,
+      threads,
+      scope: 'epoch-test',
+      rootSkillKeys: [],
+      input,
+    });
+  const partial: SearchResult = {
+    status: 'blocked',
+    recommendation: null,
+    alternativeSkills: [],
+    isTerminal: true,
+    targetsMet: false,
+  };
+  const workerDescriptor = Object.getOwnPropertyDescriptor(
+    globalThis,
+    'Worker',
+  );
+
+  beforeEach(() => {
+    __resetSearchBackendForTests();
+    FakeWorker.instances = [];
+    FakeWorker.failSpawn = false;
+    Object.defineProperty(globalThis, 'Worker', {
+      configurable: true,
+      value: FakeWorker,
+    });
+  });
+
+  afterEach(() => {
+    __resetSearchBackendForTests();
+    if (workerDescriptor)
+      Object.defineProperty(globalThis, 'Worker', workerDescriptor);
+    else Reflect.deleteProperty(globalThis, 'Worker');
+  });
+
+  it('cancels a request while its probe is still unanswered', async () => {
+    const first = request(1);
+    const probe = FakeWorker.instances[0];
+    expect(probe.requests).toEqual([{ kind: 'probe' }]);
+
+    cancelSearchBackendPool();
+    await expect(first).resolves.toEqual({ kind: 'stale' });
+    probe.reply({ kind: 'probe', ok: true });
+    await Promise.resolve();
+    expect(FakeWorker.instances).toHaveLength(1);
+  });
+
+  it('cancels superseded work before a pool resize even when the resize fails', async () => {
+    const first = request(1);
+    FakeWorker.instances[0].reply({ kind: 'probe', ok: true });
+    await Promise.resolve();
+    const worker = FakeWorker.instances[1];
+    expect(worker.requests[0]).toMatchObject({ kind: 'search', epoch: 1 });
+
+    FakeWorker.failSpawn = true;
+    const next = request(2, 2);
+    await expect(next).resolves.toEqual({
+      kind: 'unavailable',
+      reason: 'spawn-failed',
+    });
+    await expect(first).resolves.toEqual({ kind: 'stale' });
+    expect(worker.requests[1]).toEqual({ kind: 'cancel', epoch: 1 });
+  });
+
+  it('ignores an old result and error without settling or clearing the new epoch', async () => {
+    const first = request(1);
+    FakeWorker.instances[0].reply({ kind: 'probe', ok: true });
+    await Promise.resolve();
+    const worker = FakeWorker.instances[1];
+    const second = request(2);
+    await expect(first).resolves.toEqual({ kind: 'stale' });
+    expect(worker.requests[2]).toMatchObject({ kind: 'search', epoch: 2 });
+
+    worker.reply({ kind: 'result', epoch: 1, result: partial });
+    worker.reply({ kind: 'error', epoch: 1, message: 'old error' });
+    expect(getSearchBackendStatus().workerResultCount).toBe(0);
+    expect(getSearchBackendStatus().syncFallbackCount).toBe(0);
+    cancelSearchBackendPool();
+    expect(worker.requests[3]).toEqual({ kind: 'cancel', epoch: 2 });
+    await expect(second).resolves.toEqual({ kind: 'stale' });
+
+    const third = request(3);
+    await Promise.resolve();
+    worker.reply({ kind: 'result', epoch: 3, result: partial });
+    await expect(third).resolves.toEqual({ kind: 'result', result: partial });
+  });
+});
+
+describe('search worker depth stepping', () => {
+  it('observes cancel before running the next depth pass', () => {
+    jest.useFakeTimers();
+    const selfDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'self');
+    const self = {
+      onmessage: null as
+        | ((event: { data: SearchWorkerRequest }) => void)
+        | null,
+      postMessage: jest.fn<void, [SearchWorkerResponse]>(),
+    };
+    Object.defineProperty(globalThis, 'self', {
+      configurable: true,
+      value: self,
+    });
+    try {
+      jest.isolateModules(() => require('../worker/searchWorker'));
+      const input = toBackendInput(
+        'user-report-resonance-regression.snapshot.json',
+        {
+          timeBudgetMs: 120000,
+          maxNodes: 10000,
+          useIterativeDeepening: true,
+          iterativeDeepeningMinDepth: 2,
+        },
+      );
+      input.lookaheadDepth = 4;
+      self.onmessage!({
+        data: {
+          kind: 'search',
+          epoch: 1,
+          scope: 'worker-cancel-test',
+          partition: { index: 0, of: 1 },
+          rootSkillKeys: [],
+          input: serializeSearchInput(input),
+        },
+      });
+      expect(self.postMessage).not.toHaveBeenCalled();
+      self.onmessage!({ data: { kind: 'cancel', epoch: 1 } });
+      jest.runAllTimers();
+      expect(self.postMessage).toHaveBeenCalledTimes(1);
+      expect(self.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'result',
+          epoch: 1,
+          result: expect.objectContaining({
+            status: 'live',
+            searchMetrics: expect.objectContaining({ depthReached: 2 }),
+          }),
+        }),
+      );
+    } finally {
+      if (selfDescriptor)
+        Object.defineProperty(globalThis, 'self', selfDescriptor);
+      else Reflect.deleteProperty(globalThis, 'self');
+      jest.useRealTimers();
+      freezeSearchClock();
+    }
   });
 });

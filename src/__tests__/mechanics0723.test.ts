@@ -327,4 +327,107 @@ describe('AFNM 0.7.23 mechanics and stat-fold dependencies', () => {
       ),
     ).toBe(false);
   });
+
+  it('lets a later buff read completion granted by an earlier buff in the same pass', () => {
+    // changeCompletion mutates progress before the next buff builds its frame,
+    // even when no buff listens for completion gains.
+    const grant: BuffDefinition = {
+      name: 'Grant',
+      canStack: false,
+      effects: [{ kind: 'completion', amount: { value: 50 } }],
+    };
+    const mirror: BuffDefinition = {
+      name: 'Mirror',
+      canStack: false,
+      effects: [
+        { kind: 'perfection', amount: { value: 1, eqn: 'completion' } },
+      ],
+    };
+    const idle = retargetSkill({ qiCost: 0, effects: [] });
+    const start = new CraftingState({
+      qi: 100,
+      stability: 50,
+      initialMaxStability: 50,
+      buffs: new Map([
+        ['grant', { name: 'Grant', stacks: 1, definition: grant }],
+        ['mirror', { name: 'Mirror', stacks: 1, definition: mirror }],
+      ]),
+    });
+
+    const next = applySkill(
+      start,
+      idle,
+      retargetConfig(idle),
+      [],
+      500,
+      'neutral',
+      500,
+    )!;
+    expect(next.completion).toBeGreaterThan(0);
+    expect(next.perfection).toBe(next.completion);
+  });
+
+  it('reads buff-condition counts from the frame built when the buff starts executing', () => {
+    // Runtime doExecuteBuff builds `variables` after the technique resolved,
+    // and `kind: 'buff'` reads `variables[buff.name]`: the technique's Spark is
+    // visible, but Charge created by an earlier effect of the same buff is not
+    // until the next action.
+    const charger: BuffDefinition = {
+      name: 'Charger',
+      canStack: false,
+      effects: [
+        {
+          kind: 'createBuff',
+          buff: { name: 'Charge', canStack: true, effects: [] },
+          stacks: { value: 1 },
+        },
+        {
+          kind: 'perfection',
+          amount: { value: 50 },
+          condition: {
+            kind: 'buff',
+            buff: { name: 'Charge' },
+            mode: 'more',
+            count: 1,
+          },
+        },
+        {
+          kind: 'perfection',
+          amount: { value: 7 },
+          condition: {
+            kind: 'buff',
+            buff: { name: 'Spark' },
+            mode: 'more',
+            count: 1,
+          },
+        },
+      ],
+    };
+    const spark = retargetSkill({
+      qiCost: 0,
+      effects: [
+        {
+          kind: 'createBuff',
+          buff: { name: 'Spark', canStack: true, effects: [] },
+          stacks: { value: 1 },
+        },
+      ],
+    });
+    const config = retargetConfig(spark);
+    const start = new CraftingState({
+      qi: 100,
+      stability: 50,
+      initialMaxStability: 50,
+      buffs: new Map([
+        ['charger', { name: 'Charger', stacks: 1, definition: charger }],
+      ]),
+    });
+
+    const first = applySkill(start, spark, config, [], 500, 'neutral', 500)!;
+    expect(first.getBuffStacks('charge')).toBe(1);
+    expect(first.perfection).toBe(7);
+
+    const second = applySkill(first, spark, config, [], 500, 'neutral', 500)!;
+    expect(second.perfection).toBe(7 + 57);
+  });
 });

@@ -28,14 +28,13 @@ import type { SearchResult } from '../src/optimizer/search';
 import {
   getReplaySearchInput,
   loadOptimizerReplaySnapshot,
-} from '../src/__tests__/__fixtures__/replaySnapshots';
+} from '../src/__tests__/fixtures/replaySnapshots';
 
 const FIXTURES = [
   'low-stability-regression.snapshot.json',
   'low-stability-step-before.snapshot.json',
   'skyfall-bow-heat-regression.snapshot.json',
   'user-report-alchemical-sequence.snapshot.json',
-  'user-report-live-workshop-step-1.snapshot.json',
   'user-report-premature-finish-runway.snapshot.json',
 ];
 
