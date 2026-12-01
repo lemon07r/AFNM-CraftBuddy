@@ -48,6 +48,10 @@ interface ConditionDistributionEntry {
 
 let activeConditionTransitionProvider: ConditionTransitionProvider | undefined;
 
+export function hasConditionTransitionProvider(): boolean {
+  return activeConditionTransitionProvider !== undefined;
+}
+
 export function setConditionTransitionProvider(
   provider: ConditionTransitionProvider | undefined,
 ): void {
@@ -197,12 +201,28 @@ function getConditionTransitions(
   nextConditions: CraftingConditionType[],
   harmony: number,
   cfg: SearchConfig,
+  remainingTurnsAfterMove?: number,
 ): ConditionTransition[] {
   const queue = nextConditions.map(normalizeConditionType);
   const discordance = cfg.conditionDiscordance ?? 0;
   if (queue.length > 0) {
     const nextCondition = queue[0];
     const shiftedQueue = queue.slice(1);
+    if (
+      remainingTurnsAfterMove !== undefined &&
+      remainingTurnsAfterMove <= shiftedQueue.length
+    ) {
+      return [
+        {
+          nextCondition,
+          nextQueue: shiftedQueue.slice(
+            0,
+            Math.max(0, remainingTurnsAfterMove),
+          ),
+          probability: 1,
+        },
+      ];
+    }
     const appendedDistribution = getGeneratedConditionDistribution(
       nextCondition,
       shiftedQueue,
@@ -251,6 +271,7 @@ function getConditionTransitionsWithProvider(
   nextConditions: CraftingConditionType[],
   harmony: number,
   cfg: SearchConfig,
+  remainingTurnsAfterMove?: number,
 ): ConditionTransition[] {
   if (activeConditionTransitionProvider) {
     try {
@@ -293,6 +314,7 @@ function getConditionTransitionsWithProvider(
     nextConditions,
     harmony,
     cfg,
+    remainingTurnsAfterMove,
   );
 }
 

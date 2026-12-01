@@ -161,8 +161,7 @@ export function isReagentAllowedForRecipeRealm(
   if (!maximumRecipeRealm || recipeRealm === undefined) {
     return true;
   }
-  const effectiveRealm =
-    recipeRealm === 'any' ? 'bodyForging' : recipeRealm;
+  const effectiveRealm = recipeRealm === 'any' ? 'bodyForging' : recipeRealm;
   const recipeIndex = (CRAFTING_REALM_ORDER as readonly string[]).indexOf(
     effectiveRealm,
   );
@@ -170,6 +169,38 @@ export function isReagentAllowedForRecipeRealm(
     maximumRecipeRealm,
   );
   return recipeIndex > 0 && recipeIndex <= maxIndex;
+}
+
+/**
+ * Compute AFNM's effective pill/reagent toxicity (`getEffectivePillToxicity`):
+ * `Math.max(1, Math.floor(baseToxicity * toxMultiplier * realmPenalty))` when `baseToxicity > 0`.
+ * `getPillRealmPenalty` adds `0.3` per realm above `playerRealm`; `getToxicityMultiplier`
+ * caps positive `resistance` discount at 90%.
+ */
+export function computeEffectivePillToxicity(
+  baseToxicity: number,
+  itemRealm: string | undefined,
+  playerRealm: string | undefined,
+  resistance: number = 0,
+): number {
+  if (!Number.isFinite(baseToxicity) || baseToxicity <= 0) {
+    return 0;
+  }
+  const discount = Math.min(resistance, 90);
+  const toxMultiplier = (100 - discount) / 100;
+  let realmPenalty = 1;
+  if (itemRealm && itemRealm !== 'any' && playerRealm) {
+    const itemIdx = (CRAFTING_REALM_ORDER as readonly string[]).indexOf(
+      itemRealm,
+    );
+    const playerIdx = (CRAFTING_REALM_ORDER as readonly string[]).indexOf(
+      playerRealm,
+    );
+    if (itemIdx >= 0 && playerIdx >= 0 && itemIdx > playerIdx) {
+      realmPenalty = 1 + (itemIdx - playerIdx) * 0.3;
+    }
+  }
+  return Math.max(1, Math.floor(baseToxicity * toxMultiplier * realmPenalty));
 }
 
 /**

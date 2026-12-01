@@ -404,6 +404,7 @@ function scoreState(
   overcraftAmbition: boolean = true,
   perfectionBandGoal: number = 0,
   completionBandCeiling: number = 0,
+  precomputedBandGoals?: ReturnType<typeof deriveBandGoals>,
 ): number {
   if (targetCompletion === 0 && targetPerfection === 0) {
     return Math.min(state.completion, state.perfection);
@@ -418,15 +419,17 @@ function scoreState(
     effectiveCompGoal,
     effectivePerfGoal,
     bands,
-  } = deriveBandGoals(
-    targetCompletion,
-    targetPerfection,
-    isSublimeCraft,
-    maxCompletionCap,
-    maxPerfectionCap,
-    perfectionBandGoal,
-    completionBandCeiling,
-  );
+  } =
+    precomputedBandGoals ??
+    deriveBandGoals(
+      targetCompletion,
+      targetPerfection,
+      isSublimeCraft,
+      maxCompletionCap,
+      maxPerfectionCap,
+      perfectionBandGoal,
+      completionBandCeiling,
+    );
 
   const outcome = classifyOutcome(state, bands);
   const baseTargetsMet =
@@ -759,6 +762,7 @@ function scoreFinishedOutcome(
   overcraftAmbition: boolean = true,
   perfectionBandGoal: number = 0,
   completionBandCeiling: number = 0,
+  precomputedBandGoals?: ReturnType<typeof deriveBandGoals>,
 ): number {
   if (targetCompletion === 0 && targetPerfection === 0) {
     return Math.min(state.completion, state.perfection);
@@ -772,15 +776,17 @@ function scoreFinishedOutcome(
     effectiveCompGoal,
     effectivePerfGoal,
     bands,
-  } = deriveBandGoals(
-    targetCompletion,
-    targetPerfection,
-    isSublimeCraft,
-    maxCompletionCap,
-    maxPerfectionCap,
-    perfectionBandGoal,
-    completionBandCeiling,
-  );
+  } =
+    precomputedBandGoals ??
+    deriveBandGoals(
+      targetCompletion,
+      targetPerfection,
+      isSublimeCraft,
+      maxCompletionCap,
+      maxPerfectionCap,
+      perfectionBandGoal,
+      completionBandCeiling,
+    );
 
   const outcome = classifyOutcome(state, bands);
   const compRemaining = Math.max(0, effectiveCompGoal - state.completion);

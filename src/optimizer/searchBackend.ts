@@ -23,8 +23,10 @@ import { CraftingState, type CraftingStateData } from './state';
 import type { OptimizerConfig } from './skills';
 import {
   findBestSkill,
+  createLookaheadSearchSession,
   orderRecommendationsBySafety,
   recomputeQualityRatings,
+  type LookaheadSearchSession,
   type CraftingConditionType,
   type SearchConfig,
   type SearchResult,
@@ -103,6 +105,25 @@ export function runSearchBackendInput(input: SearchBackendInput): SearchResult {
     input.targetCompletion,
     input.targetPerfection,
     false,
+    input.lookaheadDepth,
+    input.currentCondition,
+    input.forecast,
+    input.searchConfig,
+  );
+}
+
+/**
+ * Create a depth-stepping session for cooperative cancellation between
+ * iterative-deepening passes in Web Workers.
+ */
+export function createSearchBackendSession(
+  input: SearchBackendInput,
+): LookaheadSearchSession {
+  return createLookaheadSearchSession(
+    input.state,
+    input.config,
+    input.targetCompletion,
+    input.targetPerfection,
     input.lookaheadDepth,
     input.currentCondition,
     input.forecast,
@@ -359,6 +380,17 @@ export function mergePartitionedResults(
       ? winningPartial
       : undefined;
 
+  const livePartials = partials.filter((partial) => partial.status === 'live');
+  const depthSource = livePartials.length > 0 ? livePartials : partials;
+  const commonDepth =
+    depthSource.length > 0
+      ? Math.min(
+          ...depthSource.map(
+            (partial) => partial.searchMetrics?.depthReached ?? 0,
+          ),
+        )
+      : 0;
+
   return {
     status: anyCandidates ? 'live' : 'blocked',
     recommendation: merged[0] ?? null,
@@ -380,9 +412,7 @@ export function mergePartitionedResults(
       timeTakenMs: Math.max(
         ...partials.map((partial) => partial.searchMetrics?.timeTakenMs ?? 0),
       ),
-      depthReached: Math.max(
-        ...partials.map((partial) => partial.searchMetrics?.depthReached ?? 0),
-      ),
+      depthReached: commonDepth,
     },
   };
 }

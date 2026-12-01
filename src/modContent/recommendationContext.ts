@@ -52,6 +52,8 @@ export function buildCrossStepCacheScope(
     | 'overcraftAmbition'
     | 'perfectionBandGoal'
     | 'completionBandCeiling'
+    | 'beamWidth'
+    | 'conditionDiscordance'
   >,
 ): string {
   return serializeCanonicalValue({
@@ -60,27 +62,40 @@ export function buildCrossStepCacheScope(
     stats: [
       config.maxQi,
       config.maxStability,
+      config.maxToxicity ?? 0,
+      config.minStability ?? 0,
       config.baseIntensity,
       config.baseControl,
       config.defaultBuffMultiplier,
+      config.baseCompletionBoost ?? 0,
+      config.basePerfectionBoost ?? 0,
+      config.baseStabilityBoost ?? 0,
+      config.baseQiBoost ?? 0,
+      config.resistance ?? 0,
+      config.charismaMultiplier ?? 1,
     ],
     flags: [
       config.isSublimeCraft === true,
       config.trainingMode === true,
       config.targetMultiplier ?? null,
       config.conditionEffectType ?? null,
+      config.conditionEffectsData ?? null,
+      config.recipeConditionName ?? null,
       config.craftingType ?? null,
       config.pillsPerRound ?? null,
     ],
+    // Every simulated field (gates, success, toxicity, effects) shapes scores;
+    // only the raw game payload and display assets are left out.
     roster: (config.skills ?? [])
-      .map((skill) => skill.key)
-      .sort()
-      .join('|'),
+      .map(({ nativeTechnique: _native, icon: _icon, ...skill }) => skill)
+      .sort((a, b) => a.key.localeCompare(b.key)),
     scoring: [
       searchConfig.goalPriorityBias,
       searchConfig.overcraftAmbition !== false,
       searchConfig.perfectionBandGoal,
       searchConfig.completionBandCeiling,
+      searchConfig.beamWidth ?? null,
+      searchConfig.conditionDiscordance ?? 0,
     ],
   });
 }

@@ -18,7 +18,6 @@ import ReactDOM from 'react-dom/client';
 import { debugLog } from '../utils/debug';
 import {
   expandOverlayRect,
-  isOverlayParentRectUsable,
   isRectInOverlayHudCluster,
   unionOverlayRects,
   type OverlayRectLike,
@@ -34,12 +33,6 @@ export const OVERLAY_OCCUPIED_RECT_PADDING = {
   bottom: 8,
   left: 12,
 } as const;
-
-export const MAX_HUD_RECT_PARENT_DEPTH = 4;
-
-export const MAX_HUD_RECT_VIEWPORT_WIDTH_RATIO = 0.72;
-
-export const MAX_HUD_RECT_VIEWPORT_HEIGHT_RATIO = 0.72;
 
 export let hasLoggedMissingHostFlushSync = false;
 
@@ -181,55 +174,6 @@ export function getElementRectSnapshot(
     width: rect.width,
     height: rect.height,
   };
-}
-
-export function pickCraftingHudAnchorRect(
-  element: Element,
-  viewportWidth: number,
-  viewportHeight: number,
-): OverlayRectLike | null {
-  const elementRect = getElementRectSnapshot(element);
-  if (!elementRect) {
-    return null;
-  }
-
-  let current: Element | null = element;
-  let best: OverlayRectLike | null = null;
-  let bestArea = 0;
-
-  for (
-    let depth = 0;
-    current && depth < MAX_HUD_RECT_PARENT_DEPTH;
-    depth++, current = current.parentElement
-  ) {
-    if (isElementInCraftBuddyOverlay(current) || !isElementVisible(current)) {
-      continue;
-    }
-
-    const rect = getElementRectSnapshot(current);
-    if (!rect) {
-      continue;
-    }
-
-    if (
-      rect.width > viewportWidth * MAX_HUD_RECT_VIEWPORT_WIDTH_RATIO ||
-      rect.height > viewportHeight * MAX_HUD_RECT_VIEWPORT_HEIGHT_RATIO
-    ) {
-      continue;
-    }
-
-    if (!isOverlayParentRectUsable({ elementRect, candidateRect: rect })) {
-      continue;
-    }
-
-    const area = rect.width * rect.height;
-    if (area > bestArea) {
-      best = rect;
-      bestArea = area;
-    }
-  }
-
-  return best ?? elementRect;
 }
 
 export function findVisibleCraftingProgressElement(

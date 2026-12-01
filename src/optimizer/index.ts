@@ -12,6 +12,7 @@ export {
   BuffType,
   createStateFromGame,
   buildScalingVariables,
+  cloneHarmonyData,
 } from './state';
 export type {
   CraftingStateData,

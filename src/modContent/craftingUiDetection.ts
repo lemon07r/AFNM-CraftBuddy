@@ -50,8 +50,7 @@ const CRAFTING_ACTION_PATTERNS = [
   /finish craft/,
 ];
 
-const PROGRESS_VALUE_PATTERN =
-  String.raw`[+-]?(?:\d[\d,\s]*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:\s*[KMBTQkmbtq])?`;
+const PROGRESS_VALUE_PATTERN = String.raw`[+-]?(?:\d[\d,\s]*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?:\s*[KMBTQkmbtq])?`;
 
 function normalizeCuePart(value?: string): string {
   return (value || '').toLowerCase();

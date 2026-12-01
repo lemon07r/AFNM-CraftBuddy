@@ -52,14 +52,12 @@ function getExplicitSublimeFlag(
   recipe: Record<string, unknown> | undefined,
   recipeStats: Record<string, unknown> | undefined,
 ): boolean | undefined {
-  return (
-    [recipe?.isSublimeCraft, recipe?.isSublime, recipe?.sublime].find(
-      (entry) => typeof entry === 'boolean',
-    ) ??
+  return ([recipe?.isSublimeCraft, recipe?.isSublime, recipe?.sublime].find(
+    (entry) => typeof entry === 'boolean',
+  ) ??
     [recipeStats?.isSublime, recipeStats?.sublime].find(
       (entry) => typeof entry === 'boolean',
-    )
-  ) as boolean | undefined;
+    )) as boolean | undefined;
 }
 
 export function normalizeCraftingType(
@@ -73,13 +71,21 @@ export function shouldUseCapAsTargetFallback(params: {
   recipeStats: CraftingRecipeStats | undefined;
 }): boolean {
   const recipeAny = params.recipe as Record<string, unknown> | undefined;
-  const recipeStatsAny = params.recipeStats as Record<string, unknown> | undefined;
+  const recipeStatsAny = params.recipeStats as
+    | Record<string, unknown>
+    | undefined;
   const explicitSublimeFlag = getExplicitSublimeFlag(recipeAny, recipeStatsAny);
 
-  if (recipeAny?.canOvercraft === true || recipeStatsAny?.canOvercraft === true) {
+  if (
+    recipeAny?.canOvercraft === true ||
+    recipeStatsAny?.canOvercraft === true
+  ) {
     return false;
   }
-  if (recipeAny?.canOvercraft === false || recipeStatsAny?.canOvercraft === false) {
+  if (
+    recipeAny?.canOvercraft === false ||
+    recipeStatsAny?.canOvercraft === false
+  ) {
     return true;
   }
 
@@ -184,7 +190,7 @@ export function resolveSublimeCraftState(params: {
   }
 
   const hasSublimeOutputSignal =
-    !!recipeAny?.sublimeItem || !!recipeAny?.canOvercraft;
+    !recipe && (!!recipeAny?.sublimeItem || !!recipeAny?.canOvercraft);
   if (hasSublimeOutputSignal) {
     signals.push('sublimeOutput');
   }
@@ -202,7 +208,9 @@ export function resolveSublimeCraftState(params: {
     completionCapRatio,
     perfectionCapRatio,
   );
-  const capSuggestsSublime = inferredCapMultiplier >= 1.8;
+  // Only infer sublime from cap multiplier when no live recipe object is present
+  // (overcraftable normal recipes have sublimeItem/canOvercraft and cap >= 1.8).
+  const capSuggestsSublime = !recipe && inferredCapMultiplier >= 1.8;
   if (capSuggestsSublime) {
     signals.push('capMultiplier');
   }

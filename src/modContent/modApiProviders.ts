@@ -13,10 +13,7 @@
  * Extracted verbatim from `src/modContent/index.ts` during the 6.0.0 split.
  */
 
-import type {
-  CraftingTechnique,
-  KnownCraftingTechnique,
-} from 'afnm-types';
+import type { CraftingTechnique, KnownCraftingTechnique } from 'afnm-types';
 import { integrationDiagnostics } from './craftSession';
 
 export function normalizeBuffKey(name: string | undefined): string {

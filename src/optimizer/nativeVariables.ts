@@ -44,9 +44,128 @@ const craftContextVariablesCache = new Map<
   Readonly<Record<string, number>>
 >();
 
-/** The runtime's `zu()` identifier sanitizer. */
-function sanitizeRuntimeVariableName(name: string): string {
+/** The runtime's `flag()` identifier sanitizer (case-preserving). */
+export function sanitizeRuntimeVariableName(name: string): string {
   return name.replace(/[^\w]/gi, '_');
+}
+
+/**
+ * Inject active buff and buff-group variables matching AFNM's
+ * `injectCraftingBuffVariables`:
+ * - case-preserving `variables[buff.name]` and `variables[flag(buff.name)]`
+ * - case-preserving `variables[flag(buff.buffType)]` and `unique_<flag(buff.buffType)>`
+ * - lowercase normalized aliases for synthetic test compatibility
+ */
+export function injectBuffScalingVariables(
+  buffs: ReadonlyMap<string, TrackedBuff> | undefined,
+  variables: Record<string, number>,
+): void {
+  if (!buffs || buffs.size === 0) {
+    return;
+  }
+
+  const buffTypeCounts = new Map<string, number>();
+  const buffTypeUnique = new Map<string, Set<string>>();
+
+  buffs.forEach((tracked, buffKey) => {
+    if (!Number.isFinite(tracked.stacks) || tracked.stacks <= 0) {
+      return;
+    }
+
+    const rawName = String(
+      tracked.definition?.name || tracked.name || '',
+    ).trim();
+    if (rawName) {
+      variables[rawName] = tracked.stacks;
+      const flagged = sanitizeRuntimeVariableName(rawName);
+      if (flagged) {
+        variables[flagged] = tracked.stacks;
+      }
+    }
+
+    if (!(buffKey in variables)) {
+      variables[buffKey] = tracked.stacks;
+    }
+
+    const normalizedName = normalizeNativeVariableKey(rawName || buffKey);
+    if (normalizedName && !(normalizedName in variables)) {
+      variables[normalizedName] = tracked.stacks;
+    }
+
+    const buffType = tracked.buffType ?? tracked.definition?.buffType;
+    if (typeof buffType === 'string' && buffType.trim()) {
+      const flaggedType = sanitizeRuntimeVariableName(buffType.trim());
+      if (flaggedType) {
+        buffTypeCounts.set(
+          flaggedType,
+          (buffTypeCounts.get(flaggedType) ?? 0) + tracked.stacks,
+        );
+        let uniqueSet = buffTypeUnique.get(flaggedType);
+        if (!uniqueSet) {
+          uniqueSet = new Set();
+          buffTypeUnique.set(flaggedType, uniqueSet);
+        }
+        uniqueSet.add(rawName || buffKey);
+      }
+    }
+  });
+
+  buffTypeCounts.forEach((totalStacks, flaggedType) => {
+    variables[flaggedType] = totalStacks;
+    const uniqueKey = `unique_${flaggedType}`;
+    const uniqueCount = buffTypeUnique.get(flaggedType)?.size ?? 0;
+    variables[uniqueKey] = uniqueCount;
+
+    const lowerType = normalizeNativeVariableKey(flaggedType);
+    if (lowerType && !(lowerType in variables)) {
+      variables[lowerType] = totalStacks;
+    }
+    const lowerUnique = `unique_${lowerType}`;
+    if (lowerType && !(lowerUnique in variables)) {
+      variables[lowerUnique] = uniqueCount;
+    }
+  });
+}
+
+/**
+ * Zero out buff and buff-group variable keys for buffs present in `buffs`
+ * before re-injecting the live buff map (so consumed/expired buffs don't retain
+ * stale pre-action counts).
+ */
+export function clearBuffScalingVariables(
+  buffs: ReadonlyMap<string, TrackedBuff> | undefined,
+  variables: Record<string, number>,
+): void {
+  if (!buffs || buffs.size === 0) {
+    return;
+  }
+  buffs.forEach((tracked, buffKey) => {
+    const rawName = String(
+      tracked.definition?.name || tracked.name || '',
+    ).trim();
+    if (rawName) {
+      delete variables[rawName];
+      const flagged = sanitizeRuntimeVariableName(rawName);
+      if (flagged) delete variables[flagged];
+    }
+    delete variables[buffKey];
+    const normalizedName = normalizeNativeVariableKey(rawName || buffKey);
+    if (normalizedName) delete variables[normalizedName];
+
+    const buffType = tracked.buffType ?? tracked.definition?.buffType;
+    if (typeof buffType === 'string' && buffType.trim()) {
+      const flaggedType = sanitizeRuntimeVariableName(buffType.trim());
+      if (flaggedType) {
+        delete variables[flaggedType];
+        delete variables[`unique_${flaggedType}`];
+        const lowerType = normalizeNativeVariableKey(flaggedType);
+        if (lowerType) {
+          delete variables[lowerType];
+          delete variables[`unique_${lowerType}`];
+        }
+      }
+    }
+  });
 }
 
 /**
@@ -62,9 +181,10 @@ function sanitizeRuntimeVariableName(name: string): string {
 export function buildCraftContextVariables(
   condition: string | undefined,
   harmonyType: HarmonyType | undefined,
+  recipeConditionName?: string,
 ): Readonly<Record<string, number>> {
   const label = CONDITION_LABELS[condition ?? 'neutral'] ?? 'Balanced';
-  const cacheKey = `${label}|${harmonyType ?? ''}`;
+  const cacheKey = `${label}|${harmonyType ?? ''}|${recipeConditionName ?? ''}`;
   const cached = craftContextVariablesCache.get(cacheKey);
   if (cached) return cached;
   const variables: Record<string, number> = {
@@ -73,6 +193,11 @@ export function buildCraftContextVariables(
   if (harmonyType) {
     const harmonyName = getHarmonyDefinition(harmonyType)?.name ?? harmonyType;
     variables[sanitizeRuntimeVariableName(`Harmony: ${harmonyName}`)] = 1;
+  }
+  if (recipeConditionName) {
+    variables[
+      sanitizeRuntimeVariableName(`Recipe Condition: ${recipeConditionName}`)
+    ] = 1;
   }
   const frozen = Object.freeze(variables);
   craftContextVariablesCache.set(cacheKey, frozen);
@@ -218,55 +343,7 @@ export function applyDerivedNativeVariableAliases(
 ): void {
   const { buffs, harmonyData } = params;
 
-  const buffTypeCounts = new Map<string, number>();
-  const buffTypeUnique = new Map<string, Set<string>>();
-
-  buffs?.forEach((tracked, buffKey) => {
-    if (!Number.isFinite(tracked.stacks) || tracked.stacks <= 0) {
-      return;
-    }
-
-    if (!(buffKey in variables)) {
-      variables[buffKey] = tracked.stacks;
-    }
-
-    const rawName = String(tracked.name || '').trim();
-    if (rawName && !(rawName in variables)) {
-      variables[rawName] = tracked.stacks;
-    }
-
-    const normalizedName = normalizeNativeVariableKey(tracked.name || buffKey);
-    if (normalizedName && !(normalizedName in variables)) {
-      variables[normalizedName] = tracked.stacks;
-    }
-
-    const buffType = tracked.buffType ?? tracked.definition?.buffType;
-    if (typeof buffType === 'string' && buffType.trim()) {
-      const sanitizedType = normalizeNativeVariableKey(buffType);
-      if (sanitizedType) {
-        buffTypeCounts.set(
-          sanitizedType,
-          (buffTypeCounts.get(sanitizedType) ?? 0) + tracked.stacks,
-        );
-        let uniqueSet = buffTypeUnique.get(sanitizedType);
-        if (!uniqueSet) {
-          uniqueSet = new Set();
-          buffTypeUnique.set(sanitizedType, uniqueSet);
-        }
-        uniqueSet.add(rawName || buffKey);
-      }
-    }
-  });
-
-  buffTypeCounts.forEach((totalStacks, key) => {
-    if (!(key in variables)) {
-      variables[key] = totalStacks;
-    }
-    const uniqueKey = `unique_${key}`;
-    if (!(uniqueKey in variables)) {
-      variables[uniqueKey] = buffTypeUnique.get(key)?.size ?? 0;
-    }
-  });
+  injectBuffScalingVariables(buffs, variables);
 
   const forgeHeat = harmonyData?.forgeWorks?.heat;
   if (typeof forgeHeat === 'number' && Number.isFinite(forgeHeat)) {

@@ -41,6 +41,8 @@ import {
   applyDerivedNativeVariableAliases,
   buildCanonicalNativeVariables,
   buildCraftContextVariables,
+  clearBuffScalingVariables,
+  injectBuffScalingVariables,
 } from './nativeVariables';
 import { normalizeIdentifier } from './nameNormalization';
 import {
@@ -130,8 +132,16 @@ export interface SkillDefinition {
   consumesTurn?: boolean;
   /** Optional item identifier for inventory tracking. */
   itemName?: string;
+  /** Distinguishes pill vs reagent items (pill-created buffs get buffType: 'Pill'). */
+  itemKind?: 'pill' | 'reagent';
   /** True for reagents that are only usable on step 0. */
   reagentOnlyAtStepZero?: boolean;
+  /** True when the technique is only usable on step 0 (e.g. Serpent's Foundation). */
+  firstActionOnly?: boolean;
+  /** Strict lower bound on stability (`state.stability > minStability`). */
+  minStability?: number;
+  /** Blocked when any createBuff effect targets a buff already at maxStacks. */
+  disableAtMaxStacks?: boolean;
 
   /**
    * Full technique effects from game data (optional).
@@ -312,11 +322,14 @@ function evaluateScalingWithMasteryUpgrades(
   upgrades: MasteryUpgradeMap,
   variables: ScalingVariables,
   defaultValue: number,
+  skipRounding = false,
 ): number {
   return evaluateScaling(
     applyMasteryUpgradesToScaling(scaling, upgrades),
     variables,
     defaultValue,
+    undefined,
+    skipRounding,
   );
 }
 
@@ -573,6 +586,15 @@ export interface OptimizerConfig {
    * When true, optimizer uses more aggressive strategies with lower stability margins.
    */
   trainingMode?: boolean;
+  /** Base crafting boost stats & multipliers extracted from entity / entity.stats. */
+  baseCompletionBoost?: number;
+  basePerfectionBoost?: number;
+  baseStabilityBoost?: number;
+  baseQiBoost?: number;
+  resistance?: number;
+  charismaMultiplier?: number;
+  /** Active recipe condition archetype name (for Recipe_Condition__* flag). */
+  recipeConditionName?: string;
 }
 
 /**
@@ -1225,7 +1247,7 @@ type ActiveBuffMap = Map<
  * with `Tms = 100` and `Ems = 3`, granting one stack of
  * `{ name: 'Turbid Qi', canStack: true, stats: { poolCostFlat: { value: 1, scaling: 'stacks' } } }`.
  */
-const TURBID_QI_FIRST_STEP = 100;
+export const TURBID_QI_FIRST_STEP = 100;
 const TURBID_QI_STEP_INTERVAL = 3;
 const TURBID_QI_BUFF_KEY = 'turbid_qi';
 
@@ -1845,10 +1867,11 @@ function buildTechniqueScalingBase(
     maxpool: config.maxQi,
     toxicity: state.toxicity,
     maxtoxicity: state.maxToxicity,
-    resistance: 0,
+    resistance: config.resistance ?? 0,
+    charismaMultiplier: config.charismaMultiplier ?? 1,
     itemEffectiveness: state.itemEffectiveness,
     pillsPerRound: config.pillsPerRound || 1,
-    poolCostFlat: Math.max(0, Math.floor(state.poolCostFlat)),
+    poolCostFlat: Math.floor(state.poolCostFlat),
     poolCostPercentage: normalizeRuntimeCostPercentage(
       state.poolCostPercentage,
     ),
@@ -1857,32 +1880,28 @@ function buildTechniqueScalingBase(
     ),
     successChanceBonus: state.successChanceBonus,
     stacks: 0,
-    // 0.7.10 crafting boost stats. `perfectionBoost` is derived from the
-    // Completion Bonus stacks (+10 per stack) tracked on the state; the buff
+    // 0.7.10 crafting boost stats. `perfectionBoost` combines base entity
+    // perfectionBoost with Completion Bonus stacks (+10 per stack); the buff
     // itself is excluded from the generic stat fold below to avoid
-    // double-counting (the runtime re-derives both from the same progress).
-    completionBoost: 0,
-    perfectionBoost: state.completionBonus * 10,
-    stabilityBoost: 0,
-    qiBoost: 0,
+    // double-counting.
+    completionBoost: config.baseCompletionBoost ?? 0,
+    perfectionBoost:
+      (config.basePerfectionBoost ?? 0) + state.completionBonus * 10,
+    stabilityBoost: config.baseStabilityBoost ?? 0,
+    qiBoost: config.baseQiBoost ?? 0,
     completion: state.completion,
     perfection: state.perfection,
     ...buildProgressPercentageVariables(completionInfo, perfectionInfo),
     stability: state.stability,
+    step: state.step,
+    harmony: state.harmony,
     maxcompletion: completionTarget,
     maxperfection: perfectionTarget,
     maxstability: state.initialMaxStability,
     stabilitypenalty: state.stabilityPenalty,
   };
 
-  activeBuffs.forEach((tracked, buffName) => {
-    if (tracked.stacks <= 0) return; // Runtime K1i omits nonpositive counts.
-    vars[buffName] = tracked.stacks;
-    const normalized = normalizeBuffName(buffName);
-    if (!(normalized in vars)) {
-      vars[normalized] = tracked.stacks;
-    }
-  });
+  injectBuffScalingVariables(activeBuffs, vars);
 
   applyDerivedNativeVariableAliases(vars, {
     harmonyData: state.harmonyData,
@@ -2323,7 +2342,10 @@ export function evaluateEffectCondition(
   state: CraftingState,
   variables: ScalingVariables,
   selfStacks: number,
-  currentCondition?: string,
+  // Buff scopes read named counts from their frame, like the runtime's
+  // `variables[buff.name]`: built when the buff starts executing, so its own
+  // earlier effects stay invisible while earlier buffs' changes show.
+  countBuffsFromVariables = false,
 ): ConditionEvaluation {
   if (!condition) {
     return { met: true, probability: 1 };
@@ -2331,14 +2353,15 @@ export function evaluateEffectCondition(
 
   switch (condition.kind) {
     case 'buff': {
-      const buffKey =
-        condition.buff === 'self'
-          ? 'self'
-          : normalizeBuffName(condition.buff?.name);
       const count =
-        buffKey === 'self'
+        condition.buff === 'self'
           ? selfStacks
-          : Math.max(0, state.getBuffStacks(buffKey));
+          : countBuffsFromVariables
+            ? Math.max(0, variables[condition.buff?.name ?? ''] ?? 0)
+            : Math.max(
+                0,
+                state.getBuffStacks(normalizeBuffName(condition.buff?.name)),
+              );
       let met = false;
       if (condition.mode === 'more') {
         met = count >= condition.count;
@@ -2395,16 +2418,12 @@ export function evaluateEffectCondition(
       return { met, probability: met ? 1 : 0 };
     }
     case 'condition': {
-      const result = evaluateScaling(
-        { value: 1, eqn: condition.condition },
-        { ...variables, stacks: selfStacks },
-        0,
-      );
+      const result = evalExpression(condition.condition, {
+        ...variables,
+        stacks: selfStacks,
+        count: condition.count ?? 0,
+      });
       const met = result > 0;
-      // Direct condition-expression checks are deterministic in optimizer simulation.
-      if (currentCondition) {
-        return { met, probability: met ? 1 : 0 };
-      }
       return { met, probability: met ? 1 : 0 };
     }
     case 'chance': {
@@ -2507,6 +2526,9 @@ function resolveMasteryBonuses(
   };
   const upgrades: MasteryUpgradeMap = {};
 
+  let controlMultiplier = 1 + (bonuses.controlBonus || 0);
+  let intensityMultiplier = 1 + (bonuses.intensityBonus || 0);
+
   for (const mastery of skill.masteryEntries) {
     if (!mastery || typeof mastery !== 'object') continue;
     const conditionResult = evaluateEffectCondition(
@@ -2519,17 +2541,14 @@ function resolveMasteryBonuses(
     const factor = conditionResult.probability;
 
     switch (mastery.kind) {
-      // Runtime: `a.control *= 1 + c.percentage / 100`, so the stored bonus is a
-      // ratio while `percentage` is a whole-number percentage.
+      // Runtime: `a.control *= 1 + c.percentage / 100` (multiplicative per entry).
       case 'control':
-        bonuses.controlBonus =
-          (bonuses.controlBonus || 0) +
-          (Number(mastery.percentage || 0) / 100) * factor;
+        controlMultiplier *=
+          1 + (Number(mastery.percentage || 0) / 100) * factor;
         break;
       case 'intensity':
-        bonuses.intensityBonus =
-          (bonuses.intensityBonus || 0) +
-          (Number(mastery.percentage || 0) / 100) * factor;
+        intensityMultiplier *=
+          1 + (Number(mastery.percentage || 0) / 100) * factor;
         break;
       // Runtime: `a.critchance += c.percentage` / `a.critmultiplier +=
       // c.percentage` - these stay raw percentage points, no division.
@@ -2566,6 +2585,9 @@ function resolveMasteryBonuses(
       }
     }
   }
+
+  bonuses.controlBonus = controlMultiplier - 1;
+  bonuses.intensityBonus = intensityMultiplier - 1;
 
   return {
     bonuses,
@@ -2652,6 +2674,7 @@ function gainContextVariables(
   return buildCraftContextVariables(
     normalizeCondition(options.currentCondition),
     config.craftingType,
+    config.recipeConditionName,
   );
 }
 
@@ -2745,7 +2768,7 @@ export function calculateEffectiveActionCosts(
   config?: OptimizerConfig,
 ): EffectiveActionCosts {
   const activeBuffs = getResolvedActiveBuffs(state, config);
-  let poolCostFlat = Math.max(0, Math.floor(state.poolCostFlat));
+  let poolCostFlat = Math.floor(state.poolCostFlat);
   let qiReduction = state.qiCostReduction;
   let qiPenalty = state.qiCostPenalty;
   let stabilityReduction = state.stabilityCostReduction;
@@ -2807,7 +2830,7 @@ export function calculateEffectiveActionCosts(
         config,
         activeBuffs,
       );
-      poolCostFlat = Math.max(0, Math.floor(runtimeVars.poolCostFlat ?? 0));
+      poolCostFlat = Math.floor(runtimeVars.poolCostFlat ?? 0);
       qiReduction = runtimeVars.qiCostReduction;
       qiPenalty = runtimeVars.qiCostPenalty;
       stabilityReduction = runtimeVars.stabilityCostReduction;
@@ -3724,6 +3747,24 @@ export function getEffectiveStabilityCost(skill: SkillDefinition): number {
  * Check if a skill can be applied given the current state.
  * Now handles cooldowns, toxicity, mastery cost reductions, and condition requirements.
  */
+function isSkillBlockedAtMaxStacks(
+  state: CraftingState,
+  skill: SkillDefinition,
+): boolean {
+  if (!skill.disableAtMaxStacks || !skill.effects?.length) {
+    return false;
+  }
+  return skill.effects.some((effect) => {
+    if (effect?.kind !== 'createBuff' || !effect.buff?.name) return false;
+    const maxStacks = effect.buff.maxStacks;
+    if (maxStacks === undefined) return false;
+    const currentStacks = state.getBuffStacks(
+      normalizeBuffName(effect.buff.name),
+    );
+    return currentStacks > 0 && currentStacks >= maxStacks;
+  });
+}
+
 export function canApplySkill(
   state: CraftingState,
   skill: SkillDefinition,
@@ -3742,18 +3783,30 @@ export function canApplySkill(
     return false;
   }
 
+  // Techniques with firstActionOnly / minStability / disableAtMaxStacks gates
+  // must be enforced directly so Web Worker searches match native canUseAction.
+  if (!isItemAction) {
+    if (skill.firstActionOnly && state.step !== 0) {
+      return false;
+    }
+    if (
+      skill.minStability !== undefined &&
+      state.stability <= skill.minStability
+    ) {
+      return false;
+    }
+    if (isSkillBlockedAtMaxStacks(state, skill)) {
+      return false;
+    }
+  }
+
   // Check cooldown (techniques only)
   if (!isItemAction && state.isOnCooldown(skill.key)) {
     return false;
   }
 
-  // Check condition requirement (e.g., Harmonious skills require specific conditions)
+  // Check condition requirement (exact match in AFNM canUseAction)
   if (!isItemAction && skill.conditionRequirement && currentCondition) {
-    // Check if current condition meets the requirement
-    // veryPositive requirement: only veryPositive works
-    // positive requirement: positive or veryPositive works
-    // negative requirement: negative or veryNegative works
-    // veryNegative requirement: only veryNegative works
     const conditionMet = checkConditionRequirement(
       skill.conditionRequirement,
       currentCondition,
@@ -3958,9 +4011,12 @@ function upsertBuffIntoMap(
     buffs.set(key, {
       name: key,
       stacks: Math.floor(stacks),
+      ...(definition.buffType !== undefined
+        ? { buffType: definition.buffType }
+        : {}),
       definition,
       internalState: seedBuffInternalState(definition, seedVariables),
-    });
+    } as ActiveBuffMap extends Map<string, infer V> ? V : never);
   }
   return delta > 0 ? delta : undefined;
 }
@@ -4776,10 +4832,11 @@ function applySkillTransition(
   // the pre-action state, so they are built up front and shared by the cost
   // restore, technique effects, and buff effects below.
   const actionMasteryUpgrades = evaluation.mastery.upgrades;
-  const actionVars = {
+  const actionVars: ScalingVariables = {
     ...evaluation.variables,
+    step: state.step,
+    harmony: state.harmony,
   };
-  if (orderedNumeric) actionVars.step = state.step;
   if (phase.critActionId !== undefined)
     actionVars.critActionId = phase.critActionId;
 
@@ -5099,6 +5156,8 @@ function applySkillTransition(
         revision: number;
         qi: number;
         stability: number;
+        completion: number;
+        perfection: number;
         critRefreshed: boolean;
         variables: ScalingVariables;
       }
@@ -5115,26 +5174,66 @@ function applySkillTransition(
       buffActionFrame?.revision === buffRevision &&
       buffActionFrame.qi === newQi &&
       buffActionFrame.stability === stability &&
+      buffActionFrame.completion === runningCompletion &&
+      buffActionFrame.perfection === runningPerfection &&
       (buffActionFrame.critRefreshed || !needCritRefresh)
     )
       return buffActionFrame.variables;
-    const variables: ScalingVariables = {
-      ...evaluation.variables,
+    // Build from preMasteryVariables so technique mastery bonuses (% control,
+    // % intensity, critchance, critmultiplier) never leak into buff/trigger scopes.
+    const variables: ScalingVariables = { ...evaluation.preMasteryVariables };
+    // Re-alias live buffs before the core values so clearing a lowercase alias
+    // can never delete a real bar or resource variable.
+    if (buffRevision > 0) {
+      clearBuffScalingVariables(state.buffs, variables);
+      injectBuffScalingVariables(newBuffs, variables);
+    }
+    Object.assign(variables, {
+      pool: newQi,
+      maxpool: qiCap,
+      stability,
+      maxstability: state.initialMaxStability,
+      toxicity: newToxicity,
+      maxtoxicity: config.maxToxicity || 0,
+      step: state.step,
+      harmony: state.harmony,
+      completion: runningCompletion,
+      perfection: runningPerfection,
       critchance: state.critChance,
       critmultiplier: state.critMultiplier,
       overcrit: state.overcrit,
       overcritCapBonus: state.overcritCapBonus,
       refinementCritChance: state.refinementCritChance,
-    };
+    });
+    if (
+      runningCompletion !== state.completion ||
+      runningPerfection !== state.perfection
+    ) {
+      const compTarget = targetCompletion || config.targetCompletion || 0;
+      const perfTarget = targetPerfection || config.targetPerfection || 0;
+      const compInfo =
+        compTarget > 0
+          ? getBonusAndChance(runningCompletion, compTarget)
+          : { guaranteed: 0, bonusChance: 0 };
+      const perfInfo =
+        perfTarget > 0
+          ? getBonusAndChance(runningPerfection, perfTarget)
+          : { guaranteed: 0, bonusChance: 0 };
+      Object.assign(
+        variables,
+        buildProgressPercentageVariables(compInfo, perfInfo),
+      );
+    }
     // Avoid copying the technique id only to strip it before later wide-frame
     // spreads. Raw buff aliases still need stripping.
     if ('critActionId' in variables) delete variables.critActionId;
-    if (orderedNumeric) variables.step = state.step;
     // Every caller copies this snapshot before adding owner/payload variables.
     buffActionFrame = {
       revision: buffRevision,
       qi: newQi,
       stability,
+      completion: runningCompletion,
+      perfection: runningPerfection,
       critRefreshed: needCritRefresh,
       variables,
     };
@@ -5198,7 +5297,6 @@ function applySkillTransition(
     ) {
       return;
     }
-    let buffActionVars: ScalingVariables | undefined;
     for (const [buffKey, buff] of Array.from(newBuffs.entries())) {
       const blocks = buff.definition?.triggeredEffects;
       if (
@@ -5212,10 +5310,12 @@ function applySkillTransition(
       activeTriggers ??= new Set<string>();
       if (activeTriggers.has(guardKey)) continue;
       activeTriggers.add(guardKey);
-      buffActionVars ??= buildBuffActionVariables();
+      // The runtime builds a fresh frame per listener, so an earlier
+      // listener's stack changes are visible to later ones.
       const scope: ScalingVariables = {
-        ...buffActionVars,
+        ...buildBuffActionVariables(),
         roomEffectiveness: 0,
+        stability: newStability + buffStabilityDelta,
         pool: newQi,
         maxpool: qiCap,
         toxicity: newToxicity,
@@ -5648,7 +5748,11 @@ function applySkillTransition(
               actionVars,
               1,
             ) * factor;
-          upsertBuffFromDefinition(effect.buff, stacksToAdd, actionVars);
+          const buffDef =
+            isItemAction && skill.itemKind === 'pill' && effect.buff
+              ? { ...effect.buff, buffType: 'Pill' }
+              : effect.buff;
+          upsertBuffFromDefinition(buffDef, stacksToAdd, actionVars);
           break;
         }
         case 'modifyBuffGroup':
@@ -5728,6 +5832,7 @@ function applySkillTransition(
           }
         : scalingVars,
       liveOwner.stacks,
+      true,
     );
     if (!conditionResult.met || conditionResult.probability <= 0) {
       return;
@@ -5786,9 +5891,11 @@ function applySkillTransition(
         // applications (e.g. Illume Crucible's onStabilize completion feeds
         // True Bifang Flame's blaze).
         const completionBarAfter = runningCompletion + amount;
+        // changeCompletion/changePerfection mutate progress for every sign, so
+        // later buffs in the same pass read the moved bar.
+        runningCompletion = completionBarAfter;
         if (canDispatchBuffTriggers && amount > 0) {
           const barAfter = completionBarAfter;
-          runningCompletion = barAfter;
           dispatchBuffTriggers(
             'completionGained',
             amount,
@@ -5812,9 +5919,11 @@ function applySkillTransition(
           buffBarContributions.push({ bar: 'perfection', amount });
         }
         const perfectionBarAfter = runningPerfection + amount;
+        // changeCompletion/changePerfection mutate progress for every sign, so
+        // later buffs in the same pass read the moved bar.
+        runningPerfection = perfectionBarAfter;
         if (canDispatchBuffTriggers && amount > 0) {
           const barAfter = perfectionBarAfter;
-          runningPerfection = barAfter;
           dispatchBuffTriggers(
             'perfectionGained',
             amount,
@@ -5923,6 +6032,7 @@ function applySkillTransition(
           actionMasteryUpgrades,
           scalingVars,
           0,
+          true,
         );
         if (!Number.isFinite(stateValue)) break;
         const owner = newBuffs.get(ownerBuffKey);
@@ -6104,6 +6214,24 @@ function applySkillTransition(
       const turbidQiKey = findTurbidQiBuffKey(newBuffs);
       if (turbidQiKey) {
         adjustExistingBuffStacks(turbidQiKey, 1);
+      } else {
+        upsertBuffFromDefinition(
+          {
+            name: 'Turbid Qi',
+            canStack: true,
+            stats: {
+              poolCostFlat: {
+                value: 1,
+                stat: undefined,
+                scaling: 'stacks',
+              },
+            },
+            effects: [],
+            onFusion: [],
+            onRefine: [],
+          },
+          1,
+        );
       }
     }
   }
@@ -6484,6 +6612,76 @@ export function getBlockedSkillReasons(
         details: 'Requires stability above 0',
       });
       continue;
+    }
+
+    if (state.qiDroplets < (skill.dropletCost ?? 0)) {
+      reasons.push({
+        skillName: skill.name,
+        displayName: skill.displayName,
+        reason: 'qi',
+        details: `Need ${skill.dropletCost} Qi Droplets (have ${state.qiDroplets})`,
+      });
+      continue;
+    }
+
+    if (!isItemAction) {
+      if (skill.firstActionOnly && state.step !== 0) {
+        reasons.push({
+          skillName: skill.name,
+          displayName: skill.displayName,
+          reason: 'condition',
+          details: 'Can only be used as the first action',
+        });
+        continue;
+      }
+      if (
+        skill.minStability !== undefined &&
+        state.stability <= skill.minStability
+      ) {
+        reasons.push({
+          skillName: skill.name,
+          displayName: skill.displayName,
+          reason: 'stability',
+          details: `Requires stability above ${skill.minStability} (have ${state.stability})`,
+        });
+        continue;
+      }
+      if (isSkillBlockedAtMaxStacks(state, skill)) {
+        reasons.push({
+          skillName: skill.name,
+          displayName: skill.displayName,
+          reason: 'condition',
+          details: 'Granted buff is already at maximum stacks',
+        });
+        continue;
+      }
+      if (skill.buffRequirement) {
+        const have = state.getBuffStacks(skill.buffRequirement.buffName);
+        if (have < skill.buffRequirement.amount) {
+          reasons.push({
+            skillName: skill.name,
+            displayName: skill.displayName,
+            reason: 'condition',
+            details: `Requires ${skill.buffRequirement.amount} ${skill.buffRequirement.buffName} (have ${have})`,
+          });
+          continue;
+        }
+      }
+      if (skill.buffCost) {
+        const have = state.getBuffStacks(skill.buffCost.buffName);
+        const required = skill.buffCost.consumeAll
+          ? 1
+          : (skill.buffCost.amount ?? 0);
+        if (required > 0 && have < required) {
+          reasons.push({
+            skillName: skill.name,
+            displayName: skill.displayName,
+            reason: 'condition',
+            details: `Requires ${required} ${skill.buffCost.buffName} (have ${have})`,
+          });
+          continue;
+        }
+      }
     }
 
     // Check cooldown

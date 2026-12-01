@@ -1,5 +1,4 @@
 import { createTheme } from '@mui/material';
-import type { OutcomeSummaryTone } from '../utils/outcomeSummary';
 
 /**
  * CraftBuddy's own design language: graphite surfaces, one warm brass accent,
@@ -118,13 +117,6 @@ export const fonts = {
   heading: `"CraftBuddy Inter", ${SANS_FALLBACK}`,
 };
 
-export const toneColors: Record<OutcomeSummaryTone, string> = {
-  neutral: tokens.text.secondary,
-  positive: tokens.semantic.positive,
-  warning: tokens.semantic.warning,
-  danger: tokens.semantic.danger,
-  accent: tokens.text.gold,
-};
 export const focusRing = {
   outline: `2px solid ${tokens.text.goldBright}`,
   outlineOffset: 2,

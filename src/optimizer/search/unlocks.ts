@@ -111,6 +111,44 @@ function collectExpressionGatesFromBuff(buff: BuffDefinition): string[] {
  * `undefined` on the search hot path so detection allocates nothing there, and
  * the display pass reuses the exact same detection instead of duplicating it.
  */
+interface GoalUnlockIndexEntry {
+  skill: SkillDefinition;
+  eqns: string[];
+  requirement?: { buffName: string; amount: number };
+}
+
+const goalUnlockIndexCache = new WeakMap<
+  readonly SkillDefinition[],
+  readonly GoalUnlockIndexEntry[]
+>();
+
+function getGoalUnlockIndex(
+  skills: readonly SkillDefinition[],
+): readonly GoalUnlockIndexEntry[] {
+  const cached = goalUnlockIndexCache.get(skills);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const entries: GoalUnlockIndexEntry[] = [];
+  for (const skill of skills) {
+    const eqns: string[] = [];
+    for (const buff of collectBuffDefinitionsFromSkill(skill)) {
+      for (const eqn of collectExpressionGatesFromBuff(buff)) {
+        eqns.push(eqn);
+      }
+    }
+    if (eqns.length > 0 || skill.buffRequirement) {
+      entries.push({
+        skill,
+        eqns,
+        requirement: skill.buffRequirement,
+      });
+    }
+  }
+  goalUnlockIndexCache.set(skills, entries);
+  return entries;
+}
+
 function estimateGoalUnlockOrderingBonus(
   before: CraftingState,
   after: CraftingState,
@@ -123,29 +161,30 @@ function estimateGoalUnlockOrderingBonus(
     return 0;
   }
 
+  const index = getGoalUnlockIndex(skills);
+  if (index.length === 0) {
+    return 0;
+  }
+
   const beforeVars = buildGoalUnlockScalingVariables(before, config);
   const afterVars = buildGoalUnlockScalingVariables(after, config);
   let unlockCount = 0;
 
-  for (const skill of skills) {
-    // Expression gates on buffs this roster can grant.
-    for (const buff of collectBuffDefinitionsFromSkill(skill)) {
-      for (const eqn of collectExpressionGatesFromBuff(buff)) {
-        const beforeGate = evaluateExpressionGate(eqn, beforeVars);
-        const afterGate = evaluateExpressionGate(eqn, afterVars);
-        if (beforeGate === 0 && afterGate !== 0) {
-          unlockCount += 1;
-          unlocks?.push({
-            techniqueKey: skill.key,
-            techniqueName: techniqueDisplayName(skill),
-            reason: `Unlocks ${techniqueDisplayName(skill)}'s gated effect`,
-          });
-        }
+  for (const entry of index) {
+    const { skill, eqns, requirement } = entry;
+    for (const eqn of eqns) {
+      const beforeGate = evaluateExpressionGate(eqn, beforeVars);
+      const afterGate = evaluateExpressionGate(eqn, afterVars);
+      if (beforeGate === 0 && afterGate !== 0) {
+        unlockCount += 1;
+        unlocks?.push({
+          techniqueKey: skill.key,
+          techniqueName: techniqueDisplayName(skill),
+          reason: `Unlocks ${techniqueDisplayName(skill)}'s gated effect`,
+        });
       }
     }
 
-    // buffRequirement preconditions of high-value techniques.
-    const requirement = skill.buffRequirement;
     if (requirement) {
       const beforeStacks = before.getBuffStacks(requirement.buffName);
       const afterStacks = after.getBuffStacks(requirement.buffName);

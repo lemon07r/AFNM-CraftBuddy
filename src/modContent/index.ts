@@ -24,6 +24,7 @@ import {
   type ModReduxAPI,
 } from 'afnm-types';
 import {
+  BuffType,
   CraftingState,
   findBestSkill,
   SearchResult,
@@ -197,6 +198,9 @@ let conditionEffectsCache: RecipeConditionEffect | null = null;
 // Toxicity tracking for alchemy crafting
 let currentToxicity = 0;
 let maxToxicity = 0;
+let lastInventorySignature: string | null = null;
+let lastConsumedPillsThisTurn = 0;
+let lastBuffSignature: string | null = null;
 
 // Cooldown tracking
 let currentCooldowns: Map<string, number> = new Map();
@@ -749,6 +753,8 @@ function buildOptimizerReplayInputSnapshot(params: {
       beamWidth: params.searchConfig.beamWidth,
       goalPriorityBias: params.searchConfig.goalPriorityBias,
       overcraftAmbition: params.searchConfig.overcraftAmbition,
+      perfectionBandGoal: params.searchConfig.perfectionBandGoal,
+      completionBandCeiling: params.searchConfig.completionBandCeiling,
     },
     settings: {
       lookaheadDepth: currentSettings.lookaheadDepth,
@@ -757,6 +763,9 @@ function buildOptimizerReplayInputSnapshot(params: {
       searchBeamWidth: currentSettings.searchBeamWidth,
       searchGoalPriorityBias: currentSettings.searchGoalPriorityBias,
       overcraftAmbition: currentSettings.overcraftAmbition,
+      perfectionBandGoal: currentSettings.perfectionBandGoal,
+      completionBandCeiling: currentSettings.completionBandCeiling,
+      searchThreads: currentSettings.searchThreads,
       compactMode: currentSettings.compactMode,
       panelVisible: currentSettings.panelVisible,
     },
@@ -926,61 +935,11 @@ function configureNativeOptimizerProviders(): void {
     });
   }
 
-  if (!nextConditionResolver) {
-    setConditionTransitionProvider(undefined);
-    return;
-  }
-
-  setConditionTransitionProvider(
-    (currentCondition, nextConditionQueue, harmony) => {
-      if (
-        !Array.isArray(nextConditionQueue) ||
-        nextConditionQueue.length === 0
-      ) {
-        integrationDiagnostics.conditionProviderFallbackCount++;
-        return [];
-      }
-
-      const normalizedQueue = nextConditionQueue.map((entry) =>
-        normalizeConditionKey(entry as unknown as string),
-      );
-      if (normalizedQueue.length === 0) {
-        integrationDiagnostics.conditionProviderFallbackCount++;
-        return [];
-      }
-
-      const nextCondition = normalizedQueue[0];
-      const shiftedQueue = normalizedQueue.slice(1);
-
-      try {
-        const appended = normalizeConditionKey(
-          nextConditionResolver({
-            condition: normalizeConditionKey(currentCondition as string),
-            nextConditions: shiftedQueue.slice(),
-            harmony,
-          }) as string | undefined,
-        );
-        integrationDiagnostics.usingModApiGetNextCondition = true;
-        integrationDiagnostics.conditionProviderUsedCount++;
-        return [
-          {
-            nextCondition,
-            nextQueue: [...shiftedQueue, appended],
-            probability: 1,
-          },
-        ];
-      } catch (error) {
-        integrationDiagnostics.conditionProviderFailureCount++;
-        integrationDiagnostics.conditionProviderFallbackCount++;
-        console.warn(
-          '[CraftBuddy] ModAPI condition transition provider failed, using local fallback:',
-          error,
-        );
-      }
-
-      return [];
-    },
-  );
+  // Keep condition transitions deterministic and identical between sync and
+  // Web Worker search by always using the analytical distribution in
+  // `conditions.ts` (AFNM's `getNextCondition` calls `Math.random()`).
+  setConditionTransitionProvider(undefined);
+  void nextConditionResolver;
 
   // Detect 0.6.50 native utils availability (integration-layer only; these
   // require live game state and cannot be used in the optimizer's pure
@@ -1434,6 +1393,37 @@ function getCurrentKnownCraftingTechniques():
   return lastKnownCraftingTechniques;
 }
 
+function resolveWaitActionSkill(
+  knownTechniques: KnownCraftingTechnique[] | undefined,
+): SkillDefinition {
+  const waitBase = (window as any)?.modAPI?.gameData?.craftingTechniques?.[
+    'Wait'
+  ] as CraftingTechnique | undefined;
+  if (waitBase) {
+    const converted = convertGameTechniques([waitBase], knownTechniques);
+    if (converted.length > 0) {
+      return converted[0];
+    }
+  }
+  return {
+    name: 'Wait',
+    key: 'wait',
+    qiCost: 0,
+    noQiCost: true,
+    stabilityCost: 10,
+    successChance: 1,
+    baseCompletionGain: 0,
+    basePerfectionGain: 0,
+    stabilityGain: 0,
+    maxStabilityChange: 0,
+    buffType: BuffType.NONE,
+    buffDuration: 0,
+    buffMultiplier: 1,
+    type: 'support',
+    effects: [],
+  };
+}
+
 /**
  * Build optimizer config from game entity stats.
  */
@@ -1443,6 +1433,7 @@ function buildConfigFromEntity(
   trainingMode: boolean = false,
   recipe?: RecipeItem,
   recipeStats?: CraftingRecipeStats,
+  nativeVars?: Record<string, number>,
 ): OptimizerConfig {
   const stats = entity.stats;
   const resolvedStats = resolveBaseCraftingStats(entity);
@@ -1451,7 +1442,10 @@ function buildConfigFromEntity(
   const maxQi = parseGameNumber((stats as any)?.maxpool, 100);
 
   // @ts-ignore
-  const entityMaxToxicity = stats?.maxtoxicity || 0;
+  const entityMaxToxicity = parseGameNumber(
+    nativeVars?.maxtoxicity ?? stats?.maxtoxicity,
+    0,
+  );
 
   if (recipe && recipeStats) {
     updateProgressCapsFromModApi(
@@ -1462,16 +1456,18 @@ function buildConfigFromEntity(
     );
   }
 
-  const skills = [
-    ...convertGameTechniques(
-      entity.techniques,
-      getCurrentKnownCraftingTechniques(),
-    ),
-    ...extraSkills,
-  ];
+  const knownTechniques = getCurrentKnownCraftingTechniques();
+  const baseSkills = convertGameTechniques(entity.techniques, knownTechniques);
+  if (!baseSkills.some((s) => s.key === 'wait')) {
+    baseSkills.push(resolveWaitActionSkill(knownTechniques));
+  }
+  const skills = [...baseSkills, ...extraSkills];
   const pillsPerRound = Math.max(
     1,
-    parseGameNumber((stats as any)?.pillsPerRound, 1),
+    parseGameNumber(
+      nativeVars?.pillsPerRound ?? (stats as any)?.pillsPerRound,
+      1,
+    ),
   );
 
   let defaultBuffMultiplier = 1.4;
@@ -1489,6 +1485,11 @@ function buildConfigFromEntity(
     recipeStats,
     conditionEffectsCache,
   );
+  const recipeConditionName =
+    typeof (recipeStats as { conditionType?: { name?: unknown } } | undefined)
+      ?.conditionType?.name === 'string'
+      ? (recipeStats as { conditionType: { name: string } }).conditionType.name
+      : undefined;
 
   debugLog(
     `[CraftBuddy] Config: control=${baseControl} (raw=${resolvedStats.rawControl}), intensity=${baseIntensity} (raw=${resolvedStats.rawIntensity}), realmModifier=${resolvedStats.realmModifier}, source=${resolvedStats.source}, maxQi=${maxQi}, sublime=${isSublimeCraft}, multiplier=${sublimeTargetMultiplier}, conditionData=${conditionEffectsData ? 'real' : 'none'}, compCap=${maxCompletionCap ?? 'n/a'}, perfCap=${maxPerfectionCap ?? 'n/a'}`,
@@ -1513,6 +1514,14 @@ function buildConfigFromEntity(
     targetPerfection,
     trainingMode,
     pillsPerRound,
+    baseCompletionBoost: parseGameNumber((stats as any)?.completionBoost, 0),
+    basePerfectionBoost: parseGameNumber((stats as any)?.perfectionBoost, 0),
+    baseStabilityBoost: parseGameNumber((stats as any)?.stabilityBoost, 0),
+    baseQiBoost: parseGameNumber((stats as any)?.qiBoost, 0),
+    // Base stat only: the simulator folds buff resistance on top.
+    resistance: parseGameNumber((stats as any)?.resistance, 0),
+    charismaMultiplier: parseGameNumber((entity as any)?.charismaMultiplier, 1),
+    recipeConditionName,
   };
 }
 
@@ -1564,9 +1573,19 @@ function updateRecommendation(
       return null;
     }
   })() as CraftingBuff | null;
-  const buffs: CraftingBuff[] | undefined = craftingTeamUpOverride
-    ? [...(entityBuffs || []), craftingTeamUpOverride]
-    : entityBuffs;
+  const teamUpName = craftingTeamUpOverride?.name
+    ?.toLowerCase()
+    .trim()
+    .replace(/\s+/g, '_');
+  const teamUpAlreadyPresent =
+    !!teamUpName &&
+    (entityBuffs || []).some(
+      (b) => b?.name?.toLowerCase().trim().replace(/\s+/g, '_') === teamUpName,
+    );
+  const buffs: CraftingBuff[] | undefined =
+    craftingTeamUpOverride && !teamUpAlreadyPresent
+      ? [...(entityBuffs || []), craftingTeamUpOverride]
+      : entityBuffs;
 
   // Check for very large numbers that might cause precision issues
   checkPrecision(completion, 'completion');
@@ -1625,19 +1644,25 @@ function updateRecommendation(
     Number((entity as any)?.stats?.critmultiplier ?? 0) || 0,
   );
 
-  // Success chance bonus is a 0-1+ fraction in game data (excess over 1.0 feeds
-  // effects such as Nine Fates Flame IV's critchance scaling).
-  const successChanceBonus = Math.max(
+  // Success chance bonus is a signed fraction in game data (excess over 1.0
+  // feeds effects such as Nine Fates Flame IV; negative values like Flame of
+  // Discordance's -0.2 penalize technique success).
+  const successChanceBonus = parseGameNumber(
+    (entity as any)?.stats?.successChanceBonus,
     0,
-    parseGameNumber((entity as any)?.stats?.successChanceBonus, 0),
   );
 
   const extractedBuffs = extractTrackedBuffs(buffs);
-
-  const poolCostFlat = Math.max(
-    0,
-    parseGameNumber((entity as any)?.stats?.poolCostFlat, 0),
+  // Change detection compares raw entity buffs, so fingerprint those, not the
+  // list with an appended companion override.
+  lastBuffSignature = serializeCraftingBuffs(entityBuffs);
+  lastConsumedPillsThisTurn = consumedPillsThisTurn;
+  lastInventorySignature = serializeQuickAccessInventory(
+    ((entity as any)?.craftingQuickAccess || []) as (string | undefined)[],
+    inventoryItems,
   );
+
+  const poolCostFlat = parseGameNumber((entity as any)?.stats?.poolCostFlat, 0);
 
   // Extract completion bonus stacks from the Completion Bonus buff
   const completionBonusExtraction = extractCompletionBonusStacks(
@@ -1661,11 +1686,22 @@ function updateRecommendation(
     }
   }
 
+  const rawNativeVariables = resolveNativeCraftingVariables(
+    entity,
+    progressState,
+    recipeStats || lastRecipeStats,
+  );
+  const resolvedResistance = parseGameNumber(
+    rawNativeVariables?.resistance ?? (entity as any)?.stats?.resistance,
+    0,
+  );
+
   const { itemActions, itemCounts } = convertGameItemsToActions(
     entity,
     inventoryItems,
     readCurrentNativeAutoUseStatus().coveredItemNames,
     (recipe || lastRecipe)?.realm,
+    resolvedResistance,
   );
   currentConfig = buildConfigFromEntity(
     entity,
@@ -1673,6 +1709,7 @@ function updateRecommendation(
     trainingMode,
     recipe || lastRecipe,
     recipeStats || lastRecipeStats,
+    rawNativeVariables,
   );
 
   // Calculate current max stability from targetStability - stabilityPenalty
@@ -1692,11 +1729,6 @@ function updateRecommendation(
     | undefined;
   // @ts-ignore - harmony exists on game's ProgressState
   const gameHarmony = progressState?.harmony ?? 0;
-  const rawNativeVariables = resolveNativeCraftingVariables(
-    entity,
-    progressState,
-    recipeStats || lastRecipeStats,
-  );
   const { harmonyData, source: harmonyDataSource } = hydrateHarmonyData({
     rawMaxPool: parseGameNumber(entity?.stats?.maxpool, 100),
     isSublimeCraft,
@@ -1798,6 +1830,8 @@ function updateRecommendation(
 
   archiveCurrentOptimizerReplayTurn('Search superseded before completion.');
   const searchEpoch = ++recommendationSearchEpoch;
+  // The result reflects the settings it was dispatched with, not later edits.
+  const searchSettingsAtDispatch = snapshotSearchSettings(currentSettings);
   // A newer dispatch supersedes any in-flight worker-pool search: the pool
   // posts cooperative cancels and the stale reply is dropped on arrival.
   cancelSearchBackendPool();
@@ -1956,7 +1990,7 @@ function updateRecommendation(
       // Always clear calculating flag even if search throws.
       isCalculating = false;
       clearCraftStartPending();
-      lastSearchSettings = snapshotSearchSettings(currentSettings);
+      lastSearchSettings = searchSettingsAtDispatch;
       checkIntegrationHealth();
       syncAutoCraftController();
       if (currentOptimizerReplayTurn) {
@@ -2042,6 +2076,11 @@ function handleSettingsChange(newSettings: CraftBuddySettings): void {
     autoCraftController.setPolicy(newSettings.preferredAutoModePolicy);
   if (!newSettings.panelVisible && autoCraftUiState.armed) {
     stopAutoCraft('Auto mode stopped because the panel was hidden.');
+  } else if (
+    autoCraftUiState.armed &&
+    areSearchSettingsStale(currentSettings, lastSearchSettings)
+  ) {
+    stopAutoCraft('Auto mode stopped because search settings changed.');
   }
   renderOverlay();
 }
@@ -2049,8 +2088,7 @@ function handleSettingsChange(newSettings: CraftBuddySettings): void {
 function handleRecalculate(): void {
   const rootState = getCurrentRootState();
   const crafting = rootState?.crafting;
-  const entity =
-    (crafting?.player as CraftingEntity | undefined) ?? lastEntity;
+  const entity = (crafting?.player as CraftingEntity | undefined) ?? lastEntity;
   const progress =
     (crafting?.progressState as ProgressState | undefined) ?? lastProgressState;
   if (entity && progress) {
@@ -2153,15 +2191,10 @@ function renderOverlay({ sync = false }: { sync?: boolean } = {}): void {
     targetPerfection: effectiveTargetPerfection,
     maxCompletionCap,
     maxPerfectionCap,
-    currentStability,
-    currentMaxStability,
     settings: currentSettings,
     onSettingsChange: handleSettingsChange,
-    targetStability,
     currentCondition: currentCondition as any,
     nextConditions,
-    currentToxicity,
-    maxToxicity,
     craftingType: currentCraftingType,
     isCalculating,
     settingsStale: areSearchSettingsStale(currentSettings, lastSearchSettings),
@@ -2210,9 +2243,13 @@ function showOverlay({ sync = false }: { sync?: boolean } = {}): void {
  */
 function clearActiveCraftingRuntimeState(): void {
   recommendationSearchEpoch++;
+  cancelSearchBackendPool();
   lastEntity = null;
   lastProgressState = null;
   lastKnownCraftingTechniques = undefined;
+  lastInventorySignature = null;
+  lastConsumedPillsThisTurn = 0;
+  lastBuffSignature = null;
   currentRecommendation = null;
   currentConfig = null;
   currentCondition = undefined;
@@ -2245,6 +2282,12 @@ function handleCraftingEnded(): void {
   lastRecipeStats = undefined;
   isSublimeCraft = false;
   sublimeTargetMultiplier = 1.0;
+  harmonyComplexityMultiplier = 1;
+  targetsNeedComplexityScaling = false;
+  lastSearchSettings = null;
+  currentToxicity = 0;
+  maxToxicity = 0;
+  currentCooldowns = new Map();
 
   if (isOverlayVisible && shouldAutoHideOverlay) {
     hideOverlay();
@@ -2394,7 +2437,7 @@ function getCurrentRootState(): any | null {
 function detectActiveCraftingUi(
   rootState: any = getCurrentRootState(),
 ): boolean {
-  return detectVisibleCraftingUi() || hasStateBackedCraftingUi(rootState);
+  return hasStateBackedCraftingUi(rootState) || detectVisibleCraftingUi();
 }
 
 function disconnectReduxStoreSubscription(): void {
@@ -2412,7 +2455,10 @@ function processCraftingStateFromStore(store: any): void {
   if (!isReduxStoreLike(store)) return;
   try {
     const state = store.getState();
-    if (detectCraftResultUi()) {
+    if (
+      (wasCraftingActive || isOverlayVisible || hasConfirmedCraftSession) &&
+      detectCraftResultUi()
+    ) {
       handleCraftResultUiDetected('redux');
       return;
     }
@@ -2670,7 +2716,7 @@ function detectCraftingState(): {
             | InventoryItemLike[]
             | undefined,
           consumedPillsThisTurn: Number(craftingState?.consumedPills ?? 0) || 0,
-          trainingMode: !!craftingState?.trainingMode,
+          trainingMode: craftingState?.trainingMode !== undefined,
         };
       }
     } catch (e) {
@@ -2958,18 +3004,13 @@ function pollCraftingState(): void {
       lastEntity?.techniques,
     );
     const currentBuffSignature = serializeCraftingBuffs(entity?.buffs);
-    const previousBuffSignature = serializeCraftingBuffs(lastEntity?.buffs);
+    const previousBuffSignature =
+      lastBuffSignature ?? serializeCraftingBuffs(lastEntity?.buffs);
     const currentInventorySignature = serializeQuickAccessInventory(
       ((entity as any)?.craftingQuickAccess || []) as (string | undefined)[],
       inventoryItems,
     );
-    const previousInventorySignature = serializeQuickAccessInventory(
-      ((lastEntity as any)?.craftingQuickAccess || []) as (
-        | string
-        | undefined
-      )[],
-      inventoryItems,
-    );
+    const currentConsumedPills = consumedPillsThisTurn || 0;
     const maxStabilityTarget =
       parsePositiveGameNumber((recipeStats as any)?.stability) ??
       targetStability;
@@ -2994,7 +3035,8 @@ function pollCraftingState(): void {
       observedMaxStability !== currentMaxStability ||
       currentCooldownSignature !== previousCooldownSignature ||
       currentBuffSignature !== previousBuffSignature ||
-      currentInventorySignature !== previousInventorySignature ||
+      currentInventorySignature !== lastInventorySignature ||
+      currentConsumedPills !== lastConsumedPillsThisTurn ||
       !lastEntity ||
       enteredVisibleCraftingUi
     ) {
@@ -3006,8 +3048,8 @@ function pollCraftingState(): void {
         entity,
         progress,
         inventoryItems,
-        consumedPillsThisTurn || 0,
-        !!trainingMode,
+        currentConsumedPills,
+        trainingMode === true,
         recipeStats as CraftingRecipeStats | undefined,
         recipe,
       );
@@ -3946,6 +3988,9 @@ try {
         if (currentSettings.panelVisible) {
           showOverlay();
         } else {
+          if (autoCraftUiState.armed) {
+            stopAutoCraft('Auto mode stopped because the panel was hidden.');
+          }
           hideOverlay();
         }
         debugLog(
@@ -4294,7 +4339,8 @@ function processCraftingState(craftingState: any): void {
   const currentBuffSignature = serializeCraftingBuffs(
     (entity as CraftingEntity | null | undefined)?.buffs,
   );
-  const previousBuffSignature = serializeCraftingBuffs(lastEntity?.buffs);
+  const previousBuffSignature =
+    lastBuffSignature ?? serializeCraftingBuffs(lastEntity?.buffs);
   const inventoryItems = cachedStore?.getState?.()?.inventory?.items as
     | InventoryItemLike[]
     | undefined;
@@ -4302,10 +4348,7 @@ function processCraftingState(craftingState: any): void {
     ((entity as any)?.craftingQuickAccess || []) as (string | undefined)[],
     inventoryItems,
   );
-  const previousInventorySignature = serializeQuickAccessInventory(
-    ((lastEntity as any)?.craftingQuickAccess || []) as (string | undefined)[],
-    inventoryItems,
-  );
+  const currentConsumedPills = Number(craftingState?.consumedPills ?? 0) || 0;
   const currentCooldownSignature = serializeTechniqueCooldowns(
     entity?.techniques,
   );
@@ -4337,7 +4380,8 @@ function processCraftingState(craftingState: any): void {
     observedMaxStability !== currentMaxStability ||
     currentCooldownSignature !== previousCooldownSignature ||
     currentBuffSignature !== previousBuffSignature ||
-    currentInventorySignature !== previousInventorySignature ||
+    currentInventorySignature !== lastInventorySignature ||
+    currentConsumedPills !== lastConsumedPillsThisTurn ||
     progressToxicity !== currentToxicity;
   const needsInitialization = !lastEntity || !lastProgressState;
 
@@ -4365,8 +4409,8 @@ function processCraftingState(craftingState: any): void {
       entity,
       progress,
       inventoryItems,
-      Number(craftingState?.consumedPills ?? 0) || 0,
-      !!craftingState?.trainingMode,
+      currentConsumedPills,
+      craftingState?.trainingMode !== undefined,
       recipeStats as CraftingRecipeStats | undefined,
       recipe,
     );

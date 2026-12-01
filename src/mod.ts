@@ -8,5 +8,7 @@ declare const MOD_METADATA: {
 };
 
 export default {
-  getMetadata: () => MOD_METADATA,
+  getMetadata() {
+    return MOD_METADATA;
+  },
 };

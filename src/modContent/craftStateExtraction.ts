@@ -39,7 +39,10 @@ import {
   integrationDiagnostics,
   type CompletionBonusSource,
 } from './craftSession';
-import { isReagentAllowedForRecipeRealm } from './nativeAutoUse';
+import {
+  computeEffectivePillToxicity,
+  isReagentAllowedForRecipeRealm,
+} from './nativeAutoUse';
 import {
   getModApiCompletionBonusBuffKey,
   getModApiTechniqueFromKnownResolver,
@@ -182,8 +185,13 @@ export function serializeQuickAccessInventory(
   return quickAccess
     .filter(Boolean)
     .map((name) => {
-      const entry = inventoryItems.find((item) => item?.name === name);
-      return `${String(name).toLowerCase()}:${Number(entry?.stacks ?? 0) || 0}`;
+      let total = 0;
+      for (const item of inventoryItems) {
+        if (item?.name === name) {
+          total += Number(item.stacks ?? 0) || 0;
+        }
+      }
+      return `${String(name).toLowerCase()}:${total}`;
     })
     .join('|');
 }
@@ -274,11 +282,14 @@ export function extractMasteryData(mastery: any[] | undefined): {
     switch (m.kind) {
       case 'control':
         bonuses.controlBonus =
-          (bonuses.controlBonus || 0) + (m.percentage || 0);
+          (1 + (bonuses.controlBonus || 0)) * (1 + (m.percentage || 0) / 100) -
+          1;
         break;
       case 'intensity':
         bonuses.intensityBonus =
-          (bonuses.intensityBonus || 0) + (m.percentage || 0);
+          (1 + (bonuses.intensityBonus || 0)) *
+            (1 + (m.percentage || 0) / 100) -
+          1;
         break;
       case 'poolcost':
         bonuses.poolCostReduction =
@@ -770,7 +781,6 @@ export function convertGameTechniques(
     if (!tech) continue;
 
     let sourceTech = tech;
-    let usedModApiTechniqueFromKnown = false;
     if (modApiTechniqueFromKnown && knownTechniqueByName.size > 0) {
       try {
         const resolvedTechnique = resolveLiveCraftingTechnique({
@@ -780,7 +790,6 @@ export function convertGameTechniques(
         });
         if (resolvedTechnique.source === 'known') {
           sourceTech = resolvedTechnique.technique;
-          usedModApiTechniqueFromKnown = true;
           integrationDiagnostics.usingModApiTechniqueFromKnown = true;
           integrationDiagnostics.techniqueFromKnownMatchCount++;
         } else {
@@ -829,9 +838,10 @@ export function convertGameTechniques(
       ) {
         return false;
       }
-      // If we resolved a mastery-applied technique from known-technique data,
-      // avoid double-applying upgrade masteries in simulation.
-      if (usedModApiTechniqueFromKnown && kind === 'upgrade') {
+      // entity.techniques already has upgrade masteries baked into effects and
+      // cooldown by craftingTechniqueFromKnown; strip them unconditionally so
+      // simulation never double-applies upgrades even if known lookup fell back.
+      if (kind === 'upgrade') {
         return false;
       }
       return true;
@@ -880,19 +890,6 @@ export function convertGameTechniques(
           (effect as any).stacks?.value ?? (effect as any).amount?.value ?? 1;
         if (buffName) {
           buffRequirement = { buffName, amount };
-        }
-      }
-      if (/consumebuff/i.test(kind)) {
-        const buff = (effect as any).buff;
-        const rawName = (buff?.name || '').toLowerCase().trim();
-        const buffName = rawName.replace(/\s+/g, '_');
-        const amount =
-          (effect as any).stacks?.value ?? (effect as any).amount?.value;
-        if (buffName) {
-          buffCost =
-            amount !== undefined
-              ? { buffName, amount }
-              : { buffName, consumeAll: true };
         }
       }
 
@@ -991,9 +988,11 @@ export function convertGameTechniques(
     // This fixes the bug where skills without perfection effects were showing predicted perfection gains
     const scalesWithIntensity = completionScalingStat === 'intensity';
     const scalesWithControl = perfectionScalingStat === 'control';
-    const hasConsumeBuff = effects.some((e) => e?.kind === 'consumeBuff');
+    // Live Disciplined Touch carries explicit perfection+completion effects and
+    // runs through the generic ordered-effects engine. Only fall back to the
+    // legacy formula when a synthetic/legacy technique has no native effects.
     const isDisciplinedTouch =
-      hasConsumeBuff || techName.toLowerCase().includes('disciplined');
+      effects.length === 0 && techName.toLowerCase().includes('disciplined');
 
     // Extract condition requirement (e.g., Harmonious skills require 'positive' or 'veryPositive')
     const conditionRequirement = sourceTech.conditionRequirement as
@@ -1050,6 +1049,17 @@ export function convertGameTechniques(
       noQiCost: sourceTech.noQiCost === true,
       toxicityCleanse: toxicityCleanse > 0 ? toxicityCleanse : undefined,
       cooldown: cooldown > 0 ? cooldown : undefined,
+      firstActionOnly:
+        (sourceTech as { firstActionOnly?: boolean }).firstActionOnly ===
+          true || undefined,
+      minStability:
+        typeof (sourceTech as { minStability?: unknown }).minStability ===
+        'number'
+          ? (sourceTech as { minStability: number }).minStability
+          : undefined,
+      disableAtMaxStacks:
+        (sourceTech as { disableAtMaxStacks?: boolean }).disableAtMaxStacks ===
+          true || undefined,
       mastery: Object.keys(mastery).length > 0 ? mastery : undefined,
       masteryEntries: masteryEntries.length > 0 ? masteryEntries : undefined,
       conditionRequirement,
@@ -1083,6 +1093,7 @@ export function convertGameItemsToActions(
    */
   excludedItemNames: ReadonlySet<string> = new Set<string>(),
   recipeRealm?: string,
+  resistance: number = 0,
 ): { itemActions: SkillDefinition[]; itemCounts: Map<string, number> } {
   const itemActions: SkillDefinition[] = [];
   const itemCounts = new Map<string, number>();
@@ -1107,10 +1118,14 @@ export function convertGameItemsToActions(
     seen.add(normalizedName);
     if (excludedItemNames.has(normalizedName)) continue;
 
-    const inventoryEntry = inventoryItems?.find(
-      (entry) => entry?.name === name,
-    );
-    const stacks = Number(inventoryEntry?.stacks ?? 0);
+    let stacks = 0;
+    if (inventoryItems) {
+      for (const entry of inventoryItems) {
+        if (entry?.name === name) {
+          stacks += Number(entry.stacks ?? 0) || 0;
+        }
+      }
+    }
     if (!Number.isFinite(stacks) || stacks <= 0) continue;
 
     const gameItem = gameItems[name] as
@@ -1119,9 +1134,8 @@ export function convertGameItemsToActions(
       | undefined;
     if (!gameItem) continue;
     if (gameItem.kind !== 'pill' && gameItem.kind !== 'reagent') continue;
-    const rawMaximumRecipeRealm = (
-      gameItem as { maximumRecipeRealm?: unknown }
-    ).maximumRecipeRealm;
+    const rawMaximumRecipeRealm = (gameItem as { maximumRecipeRealm?: unknown })
+      .maximumRecipeRealm;
     const maximumRecipeRealm =
       typeof rawMaximumRecipeRealm === 'string'
         ? rawMaximumRecipeRealm
@@ -1139,11 +1153,19 @@ export function convertGameItemsToActions(
       : [];
     if (effects.length === 0) continue;
 
+    const effectiveTox = computeEffectivePillToxicity(
+      Number((gameItem as any).toxicity || 0),
+      (gameItem as { realm?: string }).realm,
+      entity.realm as string | undefined,
+      resistance,
+    );
+
     itemCounts.set(normalizedName, Math.floor(stacks));
     itemActions.push({
       name: `Use ${name}`,
       key: `item_${normalizedName}`,
       actionKind: 'item',
+      itemKind: gameItem.kind,
       itemName: normalizedName,
       consumesTurn: false,
       reagentOnlyAtStepZero: gameItem.kind === 'reagent',
@@ -1158,7 +1180,7 @@ export function convertGameItemsToActions(
       buffDuration: 0,
       buffMultiplier: 1,
       type: 'support',
-      toxicityCost: Number((gameItem as any).toxicity || 0) || undefined,
+      toxicityCost: effectiveTox > 0 ? effectiveTox : undefined,
       effects: effects as any,
       icon: (gameItem as any).icon as string | undefined,
     });

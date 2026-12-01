@@ -15,6 +15,8 @@ export interface OptimizerReplaySearchConfigSnapshot extends Pick<
   | 'beamWidth'
   | 'goalPriorityBias'
   | 'overcraftAmbition'
+  | 'perfectionBandGoal'
+  | 'completionBandCeiling'
 > {}
 
 export interface OptimizerReplayInputSnapshot {
@@ -43,6 +45,9 @@ export interface OptimizerReplayInputSnapshot {
     searchBeamWidth: number;
     searchGoalPriorityBias: number;
     overcraftAmbition?: boolean;
+    perfectionBandGoal?: number;
+    completionBandCeiling?: number;
+    searchThreads?: number | 'auto';
     compactMode: boolean;
     panelVisible: boolean;
   };
@@ -202,9 +207,11 @@ export function buildSkillSnapshot(
 ): Record<string, unknown> {
   return {
     name: skill.name,
+    ...(skill.displayName ? { displayName: skill.displayName } : {}),
     key: skill.key,
     type: skill.type,
     actionKind: skill.actionKind || 'skill',
+    ...(skill.itemKind ? { itemKind: skill.itemKind } : {}),
     qiCost: skill.qiCost,
     dropletCost: skill.dropletCost ?? 0,
     noQiCost: skill.noQiCost === true,
@@ -224,6 +231,11 @@ export function buildSkillSnapshot(
     toxicityCost: skill.toxicityCost ?? 0,
     toxicityCleanse: skill.toxicityCleanse ?? 0,
     cooldown: skill.cooldown ?? 0,
+    ...(skill.firstActionOnly ? { firstActionOnly: true } : {}),
+    ...(skill.minStability !== undefined
+      ? { minStability: skill.minStability }
+      : {}),
+    ...(skill.disableAtMaxStacks ? { disableAtMaxStacks: true } : {}),
     mastery: skill.mastery ? sanitizeForJson(skill.mastery) : null,
     masteryEntries: skill.masteryEntries
       ? sanitizeForJson(skill.masteryEntries)
@@ -253,7 +265,7 @@ export function buildConfigSnapshot(
   config: OptimizerConfig,
 ): Record<string, unknown> {
   return {
-    mechanicsVersion: '0.7.17',
+    mechanicsVersion: '0.7.23',
     maxQi: config.maxQi,
     maxStability: config.maxStability,
     maxCompletion: config.maxCompletion ?? null,
@@ -274,6 +286,24 @@ export function buildConfigSnapshot(
     targetCompletion: config.targetCompletion ?? null,
     targetPerfection: config.targetPerfection ?? null,
     trainingMode: !!config.trainingMode,
+    ...(config.baseCompletionBoost
+      ? { baseCompletionBoost: config.baseCompletionBoost }
+      : {}),
+    ...(config.basePerfectionBoost
+      ? { basePerfectionBoost: config.basePerfectionBoost }
+      : {}),
+    ...(config.baseStabilityBoost
+      ? { baseStabilityBoost: config.baseStabilityBoost }
+      : {}),
+    ...(config.baseQiBoost ? { baseQiBoost: config.baseQiBoost } : {}),
+    ...(config.resistance ? { resistance: config.resistance } : {}),
+    ...(config.charismaMultiplier !== undefined &&
+    config.charismaMultiplier !== 1
+      ? { charismaMultiplier: config.charismaMultiplier }
+      : {}),
+    ...(config.recipeConditionName
+      ? { recipeConditionName: config.recipeConditionName }
+      : {}),
     skills: config.skills.map(buildSkillSnapshot),
   };
 }
@@ -313,6 +343,9 @@ export function buildStateSnapshot(
     toxicity: state.toxicity,
     maxToxicity: state.maxToxicity,
     harmony: state.harmony,
+    ...(state.conditionGenerationHarmony !== undefined
+      ? { conditionGenerationHarmony: state.conditionGenerationHarmony }
+      : {}),
     harmonyData: state.harmonyData ? sanitizeForJson(state.harmonyData) : null,
     harmonyDataSource,
     step: state.step,
@@ -323,6 +356,7 @@ export function buildStateSnapshot(
     buffs: mapToPlainObject(state.buffs, (buff) => ({
       name: buff.name,
       stacks: buff.stacks,
+      ...(buff.buffType !== undefined ? { buffType: buff.buffType } : {}),
       internalState: buff.internalState
         ? sanitizeForJson(buff.internalState)
         : undefined,

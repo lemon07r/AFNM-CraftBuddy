@@ -1,5 +1,6 @@
 import {
   clampForgeHeat,
+  cloneHarmonyData as baseCloneHarmonyData,
   getForgeRecommendedTechniqueTypes,
   HarmonyData,
   HarmonyType,
@@ -30,54 +31,10 @@ function sanitizeTechniqueTypes(value: unknown): TechniqueType[] {
 }
 
 function cloneHarmonyData(harmonyData: HarmonyData): HarmonyData {
-  const clone: HarmonyData = {
-    recommendedTechniqueTypes: sanitizeTechniqueTypes(
-      harmonyData.recommendedTechniqueTypes,
-    ),
-  };
-
-  if (harmonyData.forgeWorks) {
-    clone.forgeWorks = { ...harmonyData.forgeWorks };
-  }
-  if (harmonyData.alchemicalArts) {
-    clone.alchemicalArts = {
-      charges: [...harmonyData.alchemicalArts.charges],
-      lastCombo: [...harmonyData.alchemicalArts.lastCombo],
-    };
-  }
-  if (harmonyData.inscribedPatterns) {
-    clone.inscribedPatterns = {
-      currentBlock: [...harmonyData.inscribedPatterns.currentBlock],
-      completedBlocks: harmonyData.inscribedPatterns.completedBlocks,
-      stacks: harmonyData.inscribedPatterns.stacks,
-    };
-  }
-  if (harmonyData.resonance) {
-    clone.resonance = { ...harmonyData.resonance };
-  }
-  // Enhancing Echo and Eccentric Decree arrived with the 0.7.5 harmony rework
-  // and were missed here, so their authoritative runtime state was silently
-  // dropped during hydration and the simulator restarted them from scratch every
-  // poll. Eccentric Decree in particular then lost its focused bar and its
-  // last-seen bar values, which 0.7.6 scoring depends on.
-  if (harmonyData.enhancingEcho) {
-    clone.enhancingEcho = { ...harmonyData.enhancingEcho };
-  }
-  if (harmonyData.eccentricDecree) {
-    clone.eccentricDecree = { ...harmonyData.eccentricDecree };
-  }
-  if (harmonyData.captivatingCadence) {
-    clone.captivatingCadence = { ...harmonyData.captivatingCadence };
-  }
-  if (harmonyData.returningCycle) {
-    clone.returningCycle = { ...harmonyData.returningCycle };
-  }
-  if (harmonyData.additionalData !== undefined) {
-    clone.additionalData = JSON.parse(
-      JSON.stringify(harmonyData.additionalData),
-    ) as Record<string, unknown>;
-  }
-
+  const clone = baseCloneHarmonyData(harmonyData);
+  clone.recommendedTechniqueTypes = sanitizeTechniqueTypes(
+    harmonyData.recommendedTechniqueTypes,
+  );
   return clone;
 }
 

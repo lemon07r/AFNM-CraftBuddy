@@ -283,7 +283,8 @@ export function Conditions({
         }}
       >
         {conditions.map(({ condition, now }, index) => {
-          const presentation = CONDITION_PRESENTATION[condition];
+          const presentation =
+            CONDITION_PRESENTATION[condition] ?? CONDITION_PRESENTATION.neutral;
           return (
             <React.Fragment key={index}>
               {index > 0 && (

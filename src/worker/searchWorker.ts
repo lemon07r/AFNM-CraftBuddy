@@ -6,18 +6,15 @@
  * externals that do not exist inside a worker, and `src/modContent/*` would
  * drag the game-integration layer in, so neither may appear here.
  *
- * Cancellation: a `cancel` message for the in-flight epoch flips a flag that
- * the search polls through `SearchConfig.shouldAbort`, so the synchronous
- * search unwinds at the next budget check. The client additionally drops any
- * reply whose epoch is stale, and may hard-terminate the worker as a last
- * resort.
+ * Each depth pass runs in its own task so `cancel` or a replacement search can
+ * be handled between passes. The client drops replies for stale epochs.
  */
 
 import { CrossStepSearchCache } from '../optimizer/crossStepCache';
 import {
+  createSearchBackendSession,
   partitionRootSkillKeys,
   reviveSearchInput,
-  runSearchBackendInput,
   type SearchWorkerRequest,
   type SearchWorkerResponse,
 } from '../optimizer/searchBackend';
@@ -33,6 +30,14 @@ const crossStepCache = new CrossStepSearchCache();
 
 let activeEpoch = 0;
 let abortRequested = false;
+let pendingTimer: ReturnType<typeof setTimeout> | null = null;
+
+function clearPendingTimer(): void {
+  if (pendingTimer !== null) {
+    clearTimeout(pendingTimer);
+    pendingTimer = null;
+  }
+}
 
 workerScope.onmessage = (event: MessageEvent<SearchWorkerRequest>) => {
   const message = event.data;
@@ -53,25 +58,53 @@ workerScope.onmessage = (event: MessageEvent<SearchWorkerRequest>) => {
   }
 
   const { epoch, scope, partition, rootSkillKeys, input } = message;
+  clearPendingTimer();
   activeEpoch = epoch;
   abortRequested = false;
 
   try {
     const revived = reviveSearchInput(input);
-    const result = runSearchBackendInput({
+    const session = createSearchBackendSession({
       ...revived,
       searchConfig: {
         ...revived.searchConfig,
         transpositionCache: crossStepCache.tableFor(scope),
-        rootSkillKeys: partitionRootSkillKeys(
-          rootSkillKeys,
-          partition.index,
-          partition.of,
-        ),
-        shouldAbort: () => abortRequested,
+        rootSkillKeys:
+          partition.of > 1
+            ? partitionRootSkillKeys(
+                rootSkillKeys,
+                partition.index,
+                partition.of,
+              )
+            : revived.searchConfig.rootSkillKeys,
+        shouldAbort: () => abortRequested || activeEpoch !== epoch,
       },
     });
-    workerScope.postMessage({ kind: 'result', epoch, result });
+
+    const stepLoop = (): void => {
+      if (activeEpoch !== epoch) return;
+      pendingTimer = null;
+
+      try {
+        if (!abortRequested && session.step()) {
+          pendingTimer = setTimeout(stepLoop, 0);
+          return;
+        }
+        workerScope.postMessage({
+          kind: 'result',
+          epoch,
+          result: session.finalize(),
+        });
+      } catch (error) {
+        workerScope.postMessage({
+          kind: 'error',
+          epoch,
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
+    };
+
+    stepLoop();
   } catch (error) {
     workerScope.postMessage({
       kind: 'error',

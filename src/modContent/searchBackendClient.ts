@@ -37,7 +37,6 @@ interface PendingSearch {
   epoch: number;
   partitionsRemaining: number;
   partials: SearchResult[];
-  failed: boolean;
   resolve: (outcome: WorkerSearchOutcome) => void;
 }
 
@@ -53,6 +52,7 @@ let probePromise: Promise<boolean> | null = null;
 let pool: PoolWorker[] = [];
 let poolSize = 0;
 let pending: PendingSearch | null = null;
+let latestDispatchedEpoch = -Infinity;
 let diagnosticsHook: ((message: string) => void) | null = null;
 
 // Session status mirrored into integrationDiagnostics by the mod layer.
@@ -192,8 +192,13 @@ export function probeSearchWorkerCapability(): Promise<boolean> {
       clearTimeout(timer);
       finish(false);
     };
-    const probeMessage: SearchWorkerRequest = { kind: 'probe' };
-    worker.postMessage(probeMessage);
+    try {
+      const probeMessage: SearchWorkerRequest = { kind: 'probe' };
+      worker.postMessage(probeMessage);
+    } catch {
+      clearTimeout(timer);
+      finish(false);
+    }
   });
   return probePromise;
 }
@@ -220,38 +225,47 @@ function ensurePool(size: number): boolean {
   return true;
 }
 
-function cancelPending(reason: 'superseded' | 'cancelled'): void {
-  if (!pending) {
-    return;
-  }
-  const stale = pending;
-  pending = null;
+function cancelWorkersForEpoch(epoch: number): void {
   const cancelMessage: SearchWorkerRequest = {
     kind: 'cancel',
-    epoch: stale.epoch,
+    epoch,
   };
   for (const entry of pool) {
-    if (entry.busyEpoch === stale.epoch) {
+    if (entry.busyEpoch === epoch) {
+      entry.busyEpoch = null;
       try {
         entry.worker.postMessage(cancelMessage);
       } catch {
-        // A worker that cannot receive messages is torn down on demand.
+        // It cannot keep this client request pending.
       }
-      entry.busyEpoch = null;
     }
   }
+}
+
+function cancelPending(): void {
+  if (!pending) return;
+  const stale = pending;
+  pending = null;
+  cancelWorkersForEpoch(stale.epoch);
   stale.resolve({ kind: 'stale' });
-  void reason;
+}
+
+function failPending(current: PendingSearch, reason: string): void {
+  if (pending !== current) return;
+  pending = null;
+  cancelWorkersForEpoch(current.epoch);
+  syncFallbackCount += 1;
+  current.resolve({ kind: 'unavailable', reason });
 }
 
 /** Drop every in-flight search (epoch bump from a newer dispatch). */
 export function cancelSearchBackendPool(): void {
-  cancelPending('superseded');
+  cancelPending();
 }
 
 /** Tear the pool down (session end). A new probe is not required on reuse. */
 export function terminateSearchBackendPool(): void {
-  cancelPending('cancelled');
+  cancelPending();
   for (const entry of pool) {
     entry.worker.terminate();
   }
@@ -265,100 +279,115 @@ export function terminateSearchBackendPool(): void {
  * root candidates across workers and merges by score. One outstanding search
  * at a time: a new dispatch supersedes the previous one.
  */
-export async function requestWorkerSearch(options: {
+interface WorkerSearchOptions {
   epoch: number;
   scope: string;
   threads: number;
   rootSkillKeys: string[];
   input: PlainSearchInput;
-}): Promise<WorkerSearchOutcome> {
-  const probed = await probeSearchWorkerCapability();
-  if (!probed) {
-    syncFallbackCount += 1;
-    return { kind: 'unavailable', reason: 'probe-failed' };
+}
+
+export function requestWorkerSearch(
+  options: WorkerSearchOptions,
+): Promise<WorkerSearchOutcome> {
+  // Epochs strictly increase; a reused epoch could match an old wire reply.
+  if (options.epoch <= latestDispatchedEpoch) {
+    return Promise.resolve({ kind: 'stale' });
   }
+  latestDispatchedEpoch = options.epoch;
+  cancelPending();
+
   const threads = Math.max(1, Math.floor(options.threads));
-  if (!ensurePool(threads)) {
-    syncFallbackCount += 1;
-    return { kind: 'unavailable', reason: 'spawn-failed' };
-  }
-
-  cancelPending('superseded');
-
   return new Promise<WorkerSearchOutcome>((resolve) => {
     const current: PendingSearch = {
       epoch: options.epoch,
       partitionsRemaining: threads,
       partials: [],
-      failed: false,
       resolve,
     };
+    // Make the request cancellable even while it awaits the capability probe.
     pending = current;
-
-    for (let index = 0; index < threads; index++) {
-      const entry = pool[index];
-      entry.busyEpoch = options.epoch;
-      entry.worker.onmessage = (event: MessageEvent<SearchWorkerResponse>) => {
-        const message = event.data;
-        if (!message || message.kind === 'probe') {
-          return;
-        }
-        entry.busyEpoch = null;
-        if (
-          !pending ||
-          pending.epoch !== options.epoch ||
-          message.epoch !== options.epoch
-        ) {
-          return;
-        }
-        if (message.kind === 'error') {
-          pending = null;
-          syncFallbackCount += 1;
-          logDiagnostics(
-            `search-backend: worker ${index} errored: ${message.message}`,
-          );
-          current.resolve({ kind: 'unavailable', reason: message.message });
-          return;
-        }
-        current.partials.push(message.result);
-        current.partitionsRemaining -= 1;
-        if (current.partitionsRemaining <= 0) {
-          pending = null;
-          workerResultCount += 1;
-          const merged = mergePartitionedResults(current.partials);
-          current.resolve({ kind: 'result', result: merged });
-        }
-      };
-      entry.worker.onerror = (event) => {
-        entry.busyEpoch = null;
-        if (pending && pending.epoch === options.epoch) {
-          pending = null;
-          syncFallbackCount += 1;
-          logDiagnostics(
-            `search-backend: worker ${index} failed: ${event.message ?? 'unknown'}`,
-          );
-          current.resolve({
-            kind: 'unavailable',
-            reason: event.message ?? 'worker-error',
-          });
-        }
-      };
-      const request: SearchWorkerRequest = {
-        kind: 'search',
-        epoch: options.epoch,
-        scope: options.scope,
-        partition: { index, of: threads },
-        rootSkillKeys: options.rootSkillKeys,
-        input: options.input,
-      };
-      entry.worker.postMessage(request);
-    }
+    void dispatchSearch(current, options, threads).catch((error: unknown) => {
+      failPending(
+        current,
+        error instanceof Error ? error.message : String(error),
+      );
+    });
   });
+}
+
+async function dispatchSearch(
+  current: PendingSearch,
+  options: WorkerSearchOptions,
+  threads: number,
+): Promise<void> {
+  const probed = await probeSearchWorkerCapability();
+  if (pending !== current) return;
+  if (!probed) {
+    failPending(current, 'probe-failed');
+    return;
+  }
+  if (!ensurePool(threads)) {
+    failPending(current, 'spawn-failed');
+    return;
+  }
+
+  for (let index = 0; index < threads; index++) {
+    const entry = pool[index];
+    entry.busyEpoch = current.epoch;
+    const isCurrent = () =>
+      pending === current && entry.busyEpoch === current.epoch;
+    entry.worker.onmessage = (event: MessageEvent<SearchWorkerResponse>) => {
+      const message = event.data;
+      if (
+        !message ||
+        message.kind === 'probe' ||
+        message.epoch !== current.epoch ||
+        !isCurrent()
+      ) {
+        return;
+      }
+      entry.busyEpoch = null;
+      if (message.kind === 'error') {
+        failPending(current, message.message);
+        logDiagnostics(
+          `search-backend: worker ${index} errored: ${message.message}`,
+        );
+        return;
+      }
+      current.partials.push(message.result);
+      current.partitionsRemaining -= 1;
+      if (current.partitionsRemaining === 0) {
+        const merged = mergePartitionedResults(current.partials);
+        pending = null;
+        workerResultCount += 1;
+        current.resolve({ kind: 'result', result: merged });
+      }
+    };
+    entry.worker.onerror = (event) => {
+      if (!isCurrent()) return;
+      entry.busyEpoch = null;
+      failPending(current, event.message ?? 'worker-error');
+      logDiagnostics(
+        `search-backend: worker ${index} failed: ${event.message ?? 'unknown'}`,
+      );
+    };
+    const request: SearchWorkerRequest = {
+      kind: 'search',
+      epoch: current.epoch,
+      scope: options.scope,
+      partition: { index, of: threads },
+      rootSkillKeys: options.rootSkillKeys,
+      input: options.input,
+    };
+    entry.worker.postMessage(request);
+  }
 }
 
 /** Test-only escape hatch: force the next probe to be re-run. */
 export function __resetSearchBackendForTests(): void {
   terminateSearchBackendPool();
+  latestDispatchedEpoch = -Infinity;
   probePromise = null;
   blobWorkerUrl = undefined;
   probeState = 'unprobed';

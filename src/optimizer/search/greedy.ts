@@ -252,6 +252,7 @@ function runGreedySearch(
       normalizedCurrentCondition,
       targetCompletion,
       targetPerfection,
+      displayState,
     );
     const unsafeWithGuaranteedSafeAlternative =
       fatalTechniqueFailure ||

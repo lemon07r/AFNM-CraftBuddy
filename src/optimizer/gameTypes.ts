@@ -100,6 +100,7 @@ export type CraftingTechniqueCondition =
   | {
       kind: 'condition';
       condition: string;
+      count?: number;
     }
   | {
       kind: 'chance';
@@ -611,9 +612,11 @@ const EXPRESSION_CACHE = new Map<
 >();
 const MAX_EXPRESSION_CACHE_SIZE = 256;
 const MAX_EXPRESSION_LENGTH = 1024;
-const ALLOWED_EXPRESSION_CHARS = /^[\w\s+\-*/%().,<>=!&|:{}?]+$/;
+const ALLOWED_EXPRESSION_CHARS = /^[\w\s+\-*/%^().,<>=!&|:{}?]+$/;
 const BLOCKED_EXPRESSION_KEYWORDS =
   /\b(?:while|for|do|switch|try|catch|finally|class|function|new|return|throw|import|export|await|yield|with|const|let|var|delete|this|super)\b/i;
+const UNARY_MINUS_BEFORE_POWER_RE =
+  /(^|[(,+\-/%<>=!&|?:]|(?<!\*)\*)(\s*)-(?=\s*[\w.]+\s*\*\*)/g;
 const ASSIGNMENT_OPERATOR_RE = /(^|[^=!<>])=($|[^=])/;
 const JS_RESERVED_WORDS = new Set([
   'true',
@@ -679,8 +682,12 @@ function cacheCompiledExpression(
   EXPRESSION_CACHE.set(eqn, compiled);
 }
 
-function getVariableValue(variables: ScalingVariables, key: string): number {
-  if (!key) return 0;
+function getVariableValue(
+  variables: ScalingVariables,
+  key: string,
+  defaultValue: number = 0,
+): number {
+  if (!key) return defaultValue;
   if (key in variables) {
     return variables[key];
   }
@@ -692,7 +699,7 @@ function getVariableValue(variables: ScalingVariables, key: string): number {
   if (normalized in variables) {
     return variables[normalized];
   }
-  return 0;
+  return defaultValue;
 }
 
 function compileExpression(
@@ -713,7 +720,12 @@ function compileExpression(
   let normalized = eqn
     .replace(/\band\b/g, '&&')
     .replace(/\bor\b/g, '||')
-    .replace(/\{rng\}/g, '0.5');
+    .replace(/\bnot\b/g, '!')
+    .replace(/\^/g, '**')
+    .replace(/\{rng\}/g, '0.5')
+    // mathjs reads unary minus below `^` (-2^2 = -4); JS rejects `-2**2`.
+    // `(-1)*` keeps the mathjs result because `**` binds tighter than `*`.
+    .replace(UNARY_MINUS_BEFORE_POWER_RE, '$1$2(-1)*');
 
   if (BLOCKED_EXPRESSION_KEYWORDS.test(normalized)) {
     return null;
@@ -733,7 +745,9 @@ function compileExpression(
         symbol !== 'round' &&
         symbol !== 'min' &&
         symbol !== 'max' &&
-        symbol !== 'abs',
+        symbol !== 'abs' &&
+        symbol !== 'sqrt' &&
+        symbol !== 'sign',
     ),
   );
 
@@ -750,6 +764,8 @@ function compileExpression(
         'min',
         'max',
         'abs',
+        'sqrt',
+        'sign',
         `"use strict"; ${decls} return (${normalized});`,
       ) as (
         __vars: ScalingVariables,
@@ -759,6 +775,8 @@ function compileExpression(
         min: typeof Math.min,
         max: typeof Math.max,
         abs: typeof Math.abs,
+        sqrt: typeof Math.sqrt,
+        sign: typeof Math.sign,
       ) => unknown;
 
       const wrapped = (variables: ScalingVariables): number => {
@@ -770,6 +788,8 @@ function compileExpression(
           Math.min,
           Math.max,
           Math.abs,
+          Math.sqrt,
+          Math.sign,
         );
         if (typeof result === 'boolean') {
           return result ? 1 : 0;
@@ -797,6 +817,8 @@ function compileExpression(
         min: Math.min,
         max: Math.max,
         abs: Math.abs,
+        sqrt: Math.sqrt,
+        sign: Math.sign,
         ...variables,
       };
       const proxy = new Proxy(scope, {
@@ -870,9 +892,9 @@ export function evaluateScaling(
 
   let result = scaling.value;
 
-  // Multiply by stat value if specified
+  // Multiply by stat value if specified (runtime evaluateScaling defaults missing stat to 1)
   if (scaling.stat) {
-    result *= getVariableValue(variables, scaling.stat);
+    result *= getVariableValue(variables, scaling.stat, 1);
   }
 
   // Multiply by scaling variable if specified

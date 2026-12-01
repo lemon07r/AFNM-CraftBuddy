@@ -114,44 +114,6 @@ function normalizeSearchThreadCount(value: unknown): SearchThreadCount {
     : DEFAULT_SETTINGS.searchThreads;
 }
 
-export interface SearchThreadOption {
-  id: SearchThreadCount;
-  label: string;
-  description: string;
-  note: string;
-}
-
-export const SEARCH_THREAD_OPTIONS: SearchThreadOption[] = [
-  {
-    id: 1,
-    label: '1 (Default)',
-    description:
-      'Runs the search on a single background worker. Matches the pre-pool behaviour exactly.',
-    note: 'Recommended unless searches feel slow on a many-core machine.',
-  },
-  {
-    id: 2,
-    label: '2',
-    description:
-      'Splits the root candidates across two workers and merges the ranked results.',
-    note: 'Each worker carries its own engine instance (a few MB of memory).',
-  },
-  {
-    id: 4,
-    label: '4',
-    description:
-      'Splits the root candidates across four workers and merges the ranked results.',
-    note: 'Highest parallelism and highest memory use.',
-  },
-  {
-    id: 'auto',
-    label: 'Auto',
-    description:
-      'Uses min(cores - 2, 4) workers, leaving headroom for the game itself.',
-    note: 'Resolves at search time from navigator.hardwareConcurrency.',
-  },
-];
-
 export type SearchPresetId =
   | 'instant'
   | 'fast'
@@ -543,60 +505,6 @@ export function resetSettings(): CraftBuddySettings {
   }
   notifySettingsChanged();
   return currentSettings;
-}
-
-/**
- * Toggle panel visibility
- */
-export function togglePanelVisibility(): boolean {
-  currentSettings.panelVisible = !currentSettings.panelVisible;
-  saveSettings(currentSettings);
-  return currentSettings.panelVisible;
-}
-
-/**
- * Toggle compact mode
- */
-export function toggleCompactMode(): boolean {
-  currentSettings.compactMode = !currentSettings.compactMode;
-  saveSettings(currentSettings);
-  return currentSettings.compactMode;
-}
-
-/**
- * Set lookahead depth (clamped to 1-96)
- */
-export function setLookaheadDepth(depth: number): number {
-  currentSettings.lookaheadDepth = Math.max(1, Math.min(96, depth));
-  saveSettings(currentSettings);
-  return currentSettings.lookaheadDepth;
-}
-
-/**
- * Set search time budget (clamped to 100-10000ms)
- */
-export function setSearchTimeBudget(ms: number): number {
-  currentSettings.searchTimeBudgetMs = Math.max(100, Math.min(10000, ms));
-  saveSettings(currentSettings);
-  return currentSettings.searchTimeBudgetMs;
-}
-
-/**
- * Set search max nodes (clamped to 1000-5000000)
- */
-export function setSearchMaxNodes(nodes: number): number {
-  currentSettings.searchMaxNodes = Math.max(1000, Math.min(5000000, nodes));
-  saveSettings(currentSettings);
-  return currentSettings.searchMaxNodes;
-}
-
-/**
- * Set search beam width (clamped to 3-20)
- */
-export function setSearchBeamWidth(width: number): number {
-  currentSettings.searchBeamWidth = Math.max(3, Math.min(20, width));
-  saveSettings(currentSettings);
-  return currentSettings.searchBeamWidth;
 }
 
 /**

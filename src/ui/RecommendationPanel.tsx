@@ -81,13 +81,8 @@ interface RecommendationPanelProps {
   targetPerfection?: number;
   maxCompletionCap?: number;
   maxPerfectionCap?: number;
-  currentStability?: number;
-  currentMaxStability?: number;
-  targetStability?: number;
   currentCondition?: CraftingConditionType;
   nextConditions?: CraftingConditionType[];
-  currentToxicity?: number;
-  maxToxicity?: number;
   craftingType?: HarmonyType;
   settings?: CraftBuddySettings;
   onSettingsChange?: (settings: CraftBuddySettings) => void;

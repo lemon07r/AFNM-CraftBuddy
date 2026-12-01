@@ -40,6 +40,7 @@ import {
   normalizeForecastConditionQueue,
   VISIBLE_CONDITION_QUEUE_LENGTH,
   getConditionTransitionsWithProvider,
+  hasConditionTransitionProvider,
 } from './conditions';
 
 import {
@@ -112,6 +113,46 @@ function actionConsumesTurn(skill: SkillDefinition): boolean {
  * @param forecastedConditionTypes - Array of upcoming condition types for skill filtering
  * @param searchConfig - Optional search configuration for performance tuning
  */
+export interface LookaheadSearchSession {
+  /** Advance one iterative-deepening pass. Returns true if more passes remain. */
+  step: () => boolean;
+  /** Finalize and return the SearchResult (with outcomeProjection). */
+  finalize: () => SearchResult;
+}
+
+export function createLookaheadSearchSession(
+  state: CraftingState,
+  config: OptimizerConfig,
+  targetCompletion: number = 0,
+  targetPerfection: number = 0,
+  depth: number = 3,
+  currentConditionType?: CraftingConditionType,
+  forecastedConditionTypes: CraftingConditionType[] = [],
+  searchConfig: Partial<SearchConfig> = {},
+): LookaheadSearchSession {
+  const internal = createInternalLookaheadSession(
+    state,
+    config,
+    targetCompletion,
+    targetPerfection,
+    depth,
+    currentConditionType,
+    forecastedConditionTypes,
+    searchConfig,
+  );
+  return {
+    step: internal.step,
+    finalize: () =>
+      withOutcomeProjection(
+        internal.finalize(),
+        state,
+        config,
+        targetCompletion,
+        targetPerfection,
+      ),
+  };
+}
+
 export function lookaheadSearch(
   state: CraftingState,
   config: OptimizerConfig,
@@ -122,25 +163,23 @@ export function lookaheadSearch(
   forecastedConditionTypes: CraftingConditionType[] = [],
   searchConfig: Partial<SearchConfig> = {},
 ): SearchResult {
-  return withOutcomeProjection(
-    runLookaheadSearch(
-      state,
-      config,
-      targetCompletion,
-      targetPerfection,
-      depth,
-      currentConditionType,
-      forecastedConditionTypes,
-      searchConfig,
-    ),
+  const session = createLookaheadSearchSession(
     state,
     config,
     targetCompletion,
     targetPerfection,
+    depth,
+    currentConditionType,
+    forecastedConditionTypes,
+    searchConfig,
   );
+  while (session.step()) {
+    // Synchronous execution drains all iterative-deepening passes in place.
+  }
+  return session.finalize();
 }
 
-function runLookaheadSearch(
+function createInternalLookaheadSession(
   state: CraftingState,
   config: OptimizerConfig,
   targetCompletion: number,
@@ -149,7 +188,7 @@ function runLookaheadSearch(
   currentConditionType: CraftingConditionType | undefined,
   forecastedConditionTypes: CraftingConditionType[],
   searchConfig: Partial<SearchConfig>,
-): SearchResult {
+): { step: () => boolean; finalize: () => SearchResult } {
   // Merge with default search config
   const cfg: SearchConfig = { ...DEFAULT_SEARCH_CONFIG, ...searchConfig };
   // Stock Uncontrollable Flames is equipment-granted and permanent for the
@@ -258,6 +297,7 @@ function runLookaheadSearch(
         cfg.overcraftAmbition,
         cfg.perfectionBandGoal,
         cfg.completionBandCeiling,
+        bandGoals,
       );
     }
 
@@ -275,6 +315,7 @@ function runLookaheadSearch(
       cfg.overcraftAmbition,
       cfg.perfectionBandGoal,
       cfg.completionBandCeiling,
+      bandGoals,
     );
     const remainingCompletion = Math.max(
       0,
@@ -586,11 +627,24 @@ function runLookaheadSearch(
       return scoreStateWithTerminalPenalty(newState, conditionAtDepth);
     }
 
+    // The local transition takes queue[0] with certainty; a provider may
+    // override it, so use the full transition path when one is installed.
+    if (
+      !hasConditionTransitionProvider() &&
+      nextConditionQueueAtDepth.length > 0
+    ) {
+      return scoreStateWithTerminalPenalty(
+        newState,
+        normalizeConditionType(nextConditionQueueAtDepth[0]),
+      );
+    }
+
     const transitions = getConditionTransitionsWithProvider(
       conditionAtDepth,
       nextConditionQueueAtDepth,
       newState.conditionGenerationHarmony ?? newState.harmony,
       cfg,
+      0,
     );
     if (transitions.length === 0) {
       return scoreStateWithTerminalPenalty(newState, conditionAtDepth);
@@ -759,7 +813,7 @@ function runLookaheadSearch(
   }
 
   if (stateWillAutoFinish(state)) {
-    return {
+    const result: SearchResult = {
       status: 'autoResolved',
       recommendation: null,
       alternativeSkills: [],
@@ -767,11 +821,12 @@ function runLookaheadSearch(
       targetsMet: targetsMetForCurrentMode(state),
       searchMetrics: metrics,
     };
+    return { step: () => false, finalize: () => result };
   }
 
   // Check if terminal state (use current condition type for filtering)
   if (isTerminalState(state, config, normalizedCurrentCondition)) {
-    return {
+    const result: SearchResult = {
       status: 'blocked',
       recommendation: null,
       alternativeSkills: [],
@@ -784,6 +839,7 @@ function runLookaheadSearch(
       ),
       searchMetrics: metrics,
     };
+    return { step: () => false, finalize: () => result };
   }
 
   // Flag to signal early termination due to time/node budget
@@ -855,21 +911,6 @@ function runLookaheadSearch(
       );
     }
 
-    const stateIsTerminal = isTerminalState(
-      currentState,
-      config,
-      currentConditionAtDepth,
-    );
-
-    // Base case: depth exhausted or terminal
-    if (remainingDepth === 0 || stateIsTerminal) {
-      return scoreStateWithTerminalPenalty(
-        currentState,
-        currentConditionAtDepth,
-        stateIsTerminal,
-      );
-    }
-
     // Auto-finish horizon: craft ends here — finished scorer, no further search.
     if (stateWillAutoFinish(currentState)) {
       return scoreFinishedOutcome(
@@ -885,14 +926,20 @@ function runLookaheadSearch(
         cfg.overcraftAmbition,
         cfg.perfectionBandGoal,
         cfg.completionBandCeiling,
+        bandGoals,
       );
     }
 
-    // Goal-met but not auto-finishing: keep the live score as a leaf when we
-    // choose not to expand, but do NOT force early exit — overcraft/extra-band
-    // lines still need to expand. Fall through to normal search.
+    // Base case: depth exhausted (score live or terminal without pre-checking
+    // getAvailableSkills on interior nodes before TT lookup).
+    if (remainingDepth === 0) {
+      return scoreStateWithTerminalPenalty(
+        currentState,
+        currentConditionAtDepth,
+      );
+    }
 
-    // Check cache with normalized key (buckets large progress values)
+    // Check cache with normalized key BEFORE expanding or checking terminal availability
     const cacheKey = getNormalizedCacheKey(
       currentState,
       effectiveCompGoal,
@@ -918,15 +965,6 @@ function runLookaheadSearch(
       return crossStepHit.score;
     }
 
-    if (!consumeNodeBudget()) {
-      return scoreStateFromBestAvailableFrontier(
-        currentState,
-        currentConditionAtDepth,
-        nextConditionQueueAtDepth,
-        remainingDepth,
-      );
-    }
-
     // Get condition effects for this depth.
     const conditionEffectsAtDepth = getConditionEffectsForConfig(
       config,
@@ -940,10 +978,21 @@ function runLookaheadSearch(
       conditionEffectsAtDepth,
       true,
     );
+    // Terminal leaves are scored without spending node budget.
     if (orderedCandidates.length === 0) {
       return scoreStateWithTerminalPenalty(
         currentState,
         currentConditionAtDepth,
+        true,
+      );
+    }
+
+    if (!consumeNodeBudget()) {
+      return scoreStateFromBestAvailableFrontier(
+        currentState,
+        currentConditionAtDepth,
+        nextConditionQueueAtDepth,
+        remainingDepth,
       );
     }
 
@@ -958,6 +1007,9 @@ function runLookaheadSearch(
     let bestMoveKey = ''; // tracks which skill achieved bestScore
 
     for (const candidate of beamCandidates) {
+      if (shouldTerminate) {
+        break;
+      }
       const { skill, searchState: newState } = candidate;
 
       let score = 0;
@@ -976,6 +1028,7 @@ function runLookaheadSearch(
           cfg.overcraftAmbition,
           cfg.perfectionBandGoal,
           cfg.completionBandCeiling,
+          bandGoals,
         );
       } else if (!actionConsumesTurn(skill)) {
         score = search(
@@ -991,6 +1044,7 @@ function runLookaheadSearch(
           nextConditionQueueAtDepth,
           newState.conditionGenerationHarmony ?? newState.harmony,
           cfg,
+          remainingDepth - 1,
         );
         for (const transition of transitions) {
           const branchScore = search(
@@ -1028,7 +1082,9 @@ function runLookaheadSearch(
       bestMoveKey = '';
     }
 
-    cache.set(cacheKey, { score: bestScore, bestMove: bestMoveKey });
+    if (!shouldTerminate) {
+      cache.set(cacheKey, { score: bestScore, bestMove: bestMoveKey });
+    }
     return bestScore;
   }
 
@@ -1054,6 +1110,7 @@ function runLookaheadSearch(
         cfg.overcraftAmbition,
         cfg.perfectionBandGoal,
         cfg.completionBandCeiling,
+        bandGoals,
       );
     }
 
@@ -1072,6 +1129,7 @@ function runLookaheadSearch(
       conditionQueueAtDepth,
       newState.conditionGenerationHarmony ?? newState.harmony,
       cfg,
+      remainingDepth,
     );
     let expectedScore = 0;
     for (const transition of transitions) {
@@ -1244,7 +1302,9 @@ function runLookaheadSearch(
             candidate,
             evaluateFutureScoreAfterSkill(
               nextState,
-              Math.max(0, remainingDepth - 1),
+              actionConsumesTurn(skill)
+                ? Math.max(0, remainingDepth - 1)
+                : remainingDepth,
               globalDepth + 1,
               conditionAtDepth,
               conditionQueueAtDepth,
@@ -1299,7 +1359,7 @@ function runLookaheadSearch(
 
       conditionAtDepth = nextConditionState.nextCondition;
       conditionQueueAtDepth = nextConditionState.nextQueue;
-      currentDepth++;
+      if (actionConsumesTurn(chosenSkill)) currentDepth++;
     }
 
     return { path, finalState: currentState };
@@ -1479,21 +1539,6 @@ function runLookaheadSearch(
       config,
       normalizedCurrentCondition,
     );
-    const rootAvailableSkills = getAvailableSkills(
-      state,
-      config,
-      normalizedCurrentCondition,
-    );
-    const {
-      hasGuaranteedSafeStabilize,
-      minimumGuaranteedContinuationStability,
-    } = getGuaranteedSafeStabilizeContext(
-      state,
-      rootAvailableSkills,
-      currentConditionEffects,
-      normalizedCurrentCondition,
-      true,
-    );
     const orderedCandidatesAll = buildOrderedMoveCandidates(
       state,
       depthToSearch,
@@ -1515,12 +1560,14 @@ function runLookaheadSearch(
     const evaluatedFirstMoves: Array<
       SkillRecommendation & UnsafeCandidateClassification
     > = [];
+    const candidateByKey = new Map<string, SearchMoveCandidate>();
     const unsafeRecommendationKeys = new Set<string>();
 
     // First pass: evaluate ALL first-level skills with basic scoring
     // This ensures we always have alternatives even if deep search times out
     for (const candidate of orderedCandidates) {
       const skill = candidate.skill;
+      candidateByKey.set(skill.key, candidate);
       const newState = candidate.searchState;
       if (candidate.unsafeWithGuaranteedSafeAlternative) {
         unsafeRecommendationKeys.add(skill.key);
@@ -1610,30 +1657,16 @@ function runLookaheadSearch(
         break;
       }
 
-      const displayState = applySkill(
-        state,
-        rec.skill,
-        config,
-        currentConditionEffects,
-        targetCompletion,
-        normalizedCurrentCondition,
-      );
-      if (displayState === null) continue;
-      const continuation = buildSearchStateForContinuation(
-        state,
-        rec.skill,
-        displayState,
-        currentConditionEffects,
-        normalizedCurrentCondition,
-        hasGuaranteedSafeStabilize,
-        minimumGuaranteedContinuationStability,
-      );
+      const candidate = candidateByKey.get(rec.skill.key);
+      if (!candidate) continue;
 
       rec.score = scoreCandidateContinuation(
-        { nextState: displayState, ...continuation },
+        candidate,
         evaluateFutureScoreAfterSkill(
-          continuation.searchState,
-          Math.max(0, depthToSearch - 1),
+          candidate.searchState,
+          actionConsumesTurn(rec.skill)
+            ? Math.max(0, depthToSearch - 1)
+            : depthToSearch,
           1,
           normalizedCurrentCondition,
           initialConditionQueue,
@@ -1777,12 +1810,22 @@ function runLookaheadSearch(
   const EARLY_EXIT_MIN_DEPTH = baselineDepth + 2;
   const EARLY_EXIT_MARGIN_MULTIPLIER = 10;
   const recentTopKeys: string[] = [];
+  const isPartitionedRoot =
+    Array.isArray(cfg.rootSkillKeys) && cfg.rootSkillKeys.length > 0;
+  let planIndex = 0;
 
-  for (const candidateDepth of depthPlan) {
-    if (candidateDepth <= baselineDepth) {
-      continue;
+  const step = (): boolean => {
+    while (
+      planIndex < depthPlan.length &&
+      depthPlan[planIndex] <= baselineDepth
+    ) {
+      planIndex++;
     }
-    if (checkBudget()) break;
+    if (planIndex >= depthPlan.length || checkBudget()) {
+      return false;
+    }
+
+    const candidateDepth = depthPlan[planIndex++];
     const candidateResult = evaluateFirstMoves(candidateDepth, true);
     const candidateSkills = candidateResult.recommendations;
     const candidateUnsafeKeys = candidateResult.unsafeRecommendationKeys;
@@ -1799,18 +1842,15 @@ function runLookaheadSearch(
       acceptedCache = new Map(cache);
       metrics.depthReached = evaluatedDepth;
 
-      // Track the top recommendation for early exit detection.
-      // Only check stability at meaningful depths.
-      if (evaluatedDepth >= EARLY_EXIT_MIN_DEPTH) {
+      // Disable per-partition earlyExit when root moves are partitioned across
+      // workers so one partition doesn't stop shallower than its siblings.
+      if (!isPartitionedRoot && evaluatedDepth >= EARLY_EXIT_MIN_DEPTH) {
         const topRecommendation = candidateSkills[0];
         const topKey = topRecommendation?.skill?.key ?? '';
         recentTopKeys.push(topKey);
         if (recentTopKeys.length > EARLY_EXIT_STABLE_PASSES) {
           recentTopKeys.shift();
         }
-        // Exit early when the top recommendation is stable, has a comfortable
-        // score margin over the runner-up, and no risky/terminal line is close
-        // enough to plausibly change the recommendation at a deeper frontier.
         const topScore = topRecommendation?.score ?? -Infinity;
         const runnerUpScore = candidateSkills[1]?.score ?? -Infinity;
         const margin = topScore - runnerUpScore;
@@ -1822,10 +1862,6 @@ function runLookaheadSearch(
           recentTopKeys.length === EARLY_EXIT_STABLE_PASSES &&
           recentTopKeys.every((k) => k === recentTopKeys[0]) &&
           recentTopKeys[0] !== '';
-        // Scan challengers only: the top line's own risk flags were already
-        // priced into its score by the completed passes, so they must not
-        // block the exit — what matters is whether a *challenger* close
-        // enough to overtake at a deeper frontier is risky or terminal.
         const hasRiskyNearTopLine = candidateSkills
           .slice(1, Math.min(4, candidateSkills.length))
           .some(
@@ -1846,293 +1882,309 @@ function runLookaheadSearch(
             stablePasses: EARLY_EXIT_STABLE_PASSES,
             scoreMargin: margin,
           };
-          break;
+          return false;
         }
       }
     }
 
     if (shouldTerminate) {
-      break;
+      return false;
     }
-  }
 
-  if (metrics.depthReached === 0) {
-    metrics.depthReached = usedDepth;
-  }
+    while (
+      planIndex < depthPlan.length &&
+      depthPlan[planIndex] <= baselineDepth
+    ) {
+      planIndex++;
+    }
+    return planIndex < depthPlan.length && !checkBudget();
+  };
 
-  // Publish this call's accepted (completed-pass) frontier into the
-  // cross-step table so the next step of this craft scope can reuse it.
-  // acceptedCache is empty when no pass completed, so truncated searches
-  // never publish partial frontiers.
-  if (crossStepTable && acceptedCache.size > 0) {
-    acceptedCache.forEach((entry, key) => {
-      crossStepTable.set(key, entry);
-    });
-  }
+  const finalize = (): SearchResult => {
+    if (metrics.depthReached === 0) {
+      metrics.depthReached = usedDepth;
+    }
 
-  if (scoredSkills.length === 0) {
-    metrics.timeTakenMs = Date.now() - startTime;
-    return {
-      status: 'blocked',
-      recommendation: null,
-      alternativeSkills: [],
-      isTerminal: true,
-      targetsMet: targetsMetForCurrentMode(state),
-      blockedReasons: getBlockedSkillReasons(
-        state,
-        config,
-        normalizedCurrentCondition,
-      ),
-      searchMetrics: metrics,
-    };
-  }
+    // Publish this call's accepted (completed-pass) frontier into the
+    // cross-step table so the next step of this craft scope can reuse it.
+    // acceptedCache is empty when no pass completed, so truncated searches
+    // never publish partial frontiers.
+    if (crossStepTable && acceptedCache.size > 0) {
+      acceptedCache.forEach((entry, key) => {
+        crossStepTable.set(key, entry);
+      });
+    }
 
-  const rankedSkills = rankRecommendations(
-    scoredSkills,
-    scoreTieWindow,
-    unsafeRootRecommendationKeys,
-    (a, b) => {
-      return compareTieBreakMetrics(
-        getRecommendationTieMetrics(a),
-        getRecommendationTieMetrics(b),
-      );
-    },
-  );
-  populateFollowUpSkills(rankedSkills, usedDepth);
-  populateSetupHints(
-    rankedSkills,
-    state,
-    config,
-    targetCompletion,
-    normalizedCurrentCondition,
-  );
+    if (scoredSkills.length === 0) {
+      metrics.timeTakenMs = Date.now() - startTime;
+      return {
+        status: 'blocked',
+        recommendation: null,
+        alternativeSkills: [],
+        isTerminal: true,
+        targetsMet: targetsMetForCurrentMode(state),
+        blockedReasons: getBlockedSkillReasons(
+          state,
+          config,
+          normalizedCurrentCondition,
+        ),
+        searchMetrics: metrics,
+      };
+    }
 
-  // Find the optimal rotation starting from the best first move
-  const bestFirstMove = rankedSkills[0].skill;
-  const currentConditionEffects = getConditionEffectsForConfig(
-    config,
-    normalizedCurrentCondition,
-  );
-  const stateAfterFirstMoveDisplay = applySkill(
-    state,
-    bestFirstMove,
-    config,
-    currentConditionEffects,
-    targetCompletion,
-    normalizedCurrentCondition,
-  );
-  const rootAvailableSkillsForRotation = getAvailableSkills(
-    state,
-    config,
-    normalizedCurrentCondition,
-  );
-  const {
-    hasGuaranteedSafeStabilize: rotationHasGuaranteedSafeStabilize,
-    minimumGuaranteedContinuationStability:
-      rotationMinimumGuaranteedContinuationStability,
-  } = getGuaranteedSafeStabilizeContext(
-    state,
-    rootAvailableSkillsForRotation,
-    currentConditionEffects,
-    normalizedCurrentCondition,
-    true,
-  );
+    const rankedSkills = rankRecommendations(
+      scoredSkills,
+      scoreTieWindow,
+      unsafeRootRecommendationKeys,
+      (a, b) => {
+        return compareTieBreakMetrics(
+          getRecommendationTieMetrics(a),
+          getRecommendationTieMetrics(b),
+        );
+      },
+    );
+    populateFollowUpSkills(rankedSkills, usedDepth);
+    populateSetupHints(
+      rankedSkills,
+      state,
+      config,
+      targetCompletion,
+      normalizedCurrentCondition,
+    );
 
-  let optimalRotation: string[] = [bestFirstMove.name];
-  let expectedFinalState: SearchResult['expectedFinalState'] = undefined;
-
-  // The rotation carries internal names so callers can match it against
-  // `SkillDefinition.name`; the labels are resolved once here for display.
-  const rotationLabelsByName = new Map<string, string>();
-  for (const skill of config.skills) {
-    rotationLabelsByName.set(skill.name, techniqueDisplayName(skill));
-  }
-  const rotationLabelForName = (name: string): string =>
-    rotationLabelsByName.get(name) ?? name;
-
-  if (stateAfterFirstMoveDisplay) {
-    const {
-      searchState: stateAfterFirstMove,
-      presentationState: stateAfterFirstMoveForDisplay,
-    } = buildSearchStateForContinuation(
+    // Find the optimal rotation starting from the best first move
+    const bestFirstMove = rankedSkills[0].skill;
+    const currentConditionEffects = getConditionEffectsForConfig(
+      config,
+      normalizedCurrentCondition,
+    );
+    const stateAfterFirstMoveDisplay = applySkill(
       state,
       bestFirstMove,
-      stateAfterFirstMoveDisplay,
+      config,
+      currentConditionEffects,
+      targetCompletion,
+      normalizedCurrentCondition,
+    );
+    const rootAvailableSkillsForRotation = getAvailableSkills(
+      state,
+      config,
+      normalizedCurrentCondition,
+    );
+    const {
+      hasGuaranteedSafeStabilize: rotationHasGuaranteedSafeStabilize,
+      minimumGuaranteedContinuationStability:
+        rotationMinimumGuaranteedContinuationStability,
+    } = getGuaranteedSafeStabilizeContext(
+      state,
+      rootAvailableSkillsForRotation,
       currentConditionEffects,
       normalizedCurrentCondition,
-      rotationHasGuaranteedSafeStabilize,
-      rotationMinimumGuaranteedContinuationStability,
+      true,
     );
-    const firstMoveConditionState = getMostLikelyConditionStateAfterSkill(
-      stateAfterFirstMove,
-      normalizedCurrentCondition,
-      initialConditionQueue,
-      bestFirstMove,
-    );
-    const { path } = findOptimalPath(
-      stateAfterFirstMove,
-      Math.max(0, usedDepth - 1),
-      1,
-      firstMoveConditionState.nextCondition,
-      firstMoveConditionState.nextQueue,
-    );
-    optimalRotation = [bestFirstMove.name, ...path];
 
-    // Ensure the top recommendation's follow-up matches the rotation.
-    // findFollowUpSkill may diverge from the rotation under budget pressure
-    // (shallow fallback), but the rotation uses cache-probed bestMove entries
-    // which are more authoritative.  If the rotation's second move differs
-    // from the current follow-up, update it.
-    if (path.length > 0) {
-      const rotationSecondSkillName = path[0];
-      const topRec = rankedSkills[0];
-      if (
-        topRec &&
-        topRec.skill.key === bestFirstMove.key &&
-        (!topRec.followUpSkill ||
-          topRec.followUpSkill.name !== rotationSecondSkillName)
-      ) {
-        const secondSkill = config.skills.find(
-          (s) => s.name === rotationSecondSkillName,
-        );
-        if (secondSkill) {
-          const secondConditionEffects = getConditionEffectsForConfig(
-            config,
-            firstMoveConditionState.nextCondition,
+    let optimalRotation: string[] = [bestFirstMove.name];
+    let expectedFinalState: SearchResult['expectedFinalState'] = undefined;
+
+    // The rotation carries internal names so callers can match it against
+    // `SkillDefinition.name`; the labels are resolved once here for display.
+    const rotationLabelsByName = new Map<string, string>();
+    for (const skill of config.skills) {
+      rotationLabelsByName.set(skill.name, techniqueDisplayName(skill));
+    }
+    const rotationLabelForName = (name: string): string =>
+      rotationLabelsByName.get(name) ?? name;
+
+    if (stateAfterFirstMoveDisplay) {
+      const {
+        searchState: stateAfterFirstMove,
+        presentationState: stateAfterFirstMoveForDisplay,
+      } = buildSearchStateForContinuation(
+        state,
+        bestFirstMove,
+        stateAfterFirstMoveDisplay,
+        currentConditionEffects,
+        normalizedCurrentCondition,
+        rotationHasGuaranteedSafeStabilize,
+        rotationMinimumGuaranteedContinuationStability,
+      );
+      const firstMoveConditionState = getMostLikelyConditionStateAfterSkill(
+        stateAfterFirstMove,
+        normalizedCurrentCondition,
+        initialConditionQueue,
+        bestFirstMove,
+      );
+      const { path } = findOptimalPath(
+        stateAfterFirstMove,
+        actionConsumesTurn(bestFirstMove)
+          ? Math.max(0, usedDepth - 1)
+          : usedDepth,
+        1,
+        firstMoveConditionState.nextCondition,
+        firstMoveConditionState.nextQueue,
+      );
+      optimalRotation = [bestFirstMove.name, ...path];
+
+      // Ensure the top recommendation's follow-up matches the rotation.
+      // findFollowUpSkill may diverge from the rotation under budget pressure
+      // (shallow fallback), but the rotation uses cache-probed bestMove entries
+      // which are more authoritative.  If the rotation's second move differs
+      // from the current follow-up, update it.
+      if (path.length > 0) {
+        const rotationSecondSkillName = path[0];
+        const topRec = rankedSkills[0];
+        if (
+          topRec &&
+          topRec.skill.key === bestFirstMove.key &&
+          (!topRec.followUpSkill ||
+            topRec.followUpSkill.name !== rotationSecondSkillName)
+        ) {
+          const secondSkill = config.skills.find(
+            (s) => s.name === rotationSecondSkillName,
           );
-          const { expectedGains, immediateGains, effectiveCosts } =
-            calculateRecommendationGains(
-              stateAfterFirstMoveForDisplay,
-              secondSkill,
+          if (secondSkill) {
+            const secondConditionEffects = getConditionEffectsForConfig(
               config,
-              secondConditionEffects,
               firstMoveConditionState.nextCondition,
-              applySkill(
+            );
+            const { expectedGains, immediateGains, effectiveCosts } =
+              calculateRecommendationGains(
                 stateAfterFirstMoveForDisplay,
                 secondSkill,
                 config,
                 secondConditionEffects,
-                targetCompletion,
                 firstMoveConditionState.nextCondition,
-              ),
-            );
-          topRec.followUpSkill = {
-            name: secondSkill.name,
-            displayName: secondSkill.displayName,
-            type: secondSkill.type,
-            actionKind: secondSkill.actionKind,
-            icon: secondSkill.icon,
-            expectedGains,
-            immediateGains,
-            effectiveCosts,
-          };
+                applySkill(
+                  stateAfterFirstMoveForDisplay,
+                  secondSkill,
+                  config,
+                  secondConditionEffects,
+                  targetCompletion,
+                  firstMoveConditionState.nextCondition,
+                ),
+              );
+            topRec.followUpSkill = {
+              name: secondSkill.name,
+              displayName: secondSkill.displayName,
+              type: secondSkill.type,
+              actionKind: secondSkill.actionKind,
+              icon: secondSkill.icon,
+              expectedGains,
+              immediateGains,
+              effectiveCosts,
+            };
+          }
         }
       }
-    }
 
-    // The path was chosen from survival-conditioned resources, so replay it
-    // from the same states: the planned end state describes the line in which
-    // the plan survives, and every listed step stays playable. The first
-    // move's own preview above keeps its EV resources.
-    let finalState = stateAfterFirstMove;
-    let displayCondition = firstMoveConditionState.nextCondition;
-    let displayQueue = firstMoveConditionState.nextQueue;
-    for (const name of path) {
-      if (
-        stateWillAutoFinish(finalState) ||
-        isTerminalState(finalState, config, displayCondition)
-      ) {
-        break;
-      }
-      const skill = config.skills.find((candidate) => candidate.name === name);
-      if (!skill) break;
-      const effects = getConditionEffectsForConfig(config, displayCondition);
-      const available = getAvailableSkills(
-        finalState,
-        config,
-        displayCondition,
-      );
-      const safeContext = getGuaranteedSafeStabilizeContext(
-        finalState,
-        available,
-        effects,
-        displayCondition,
-        true,
-      );
-      const next = applySkill(
-        finalState,
-        skill,
-        config,
-        effects,
-        targetCompletion,
-        displayCondition,
-      );
-      if (!next) break;
-      finalState = buildSearchStateForContinuation(
-        finalState,
-        skill,
-        next,
-        effects,
-        displayCondition,
-        safeContext.hasGuaranteedSafeStabilize,
-        safeContext.minimumGuaranteedContinuationStability,
-      ).searchState;
-      const nextCondition = getMostLikelyConditionStateAfterSkill(
-        finalState,
-        displayCondition,
-        displayQueue,
-        skill,
-      );
-      displayCondition = nextCondition.nextCondition;
-      displayQueue = nextCondition.nextQueue;
-    }
-
-    // Calculate turns remaining (estimate based on progress needed)
-    const compRemaining = Math.max(
-      0,
-      effectiveCompGoal - finalState.completion,
-    );
-    const perfRemaining = Math.max(
-      0,
-      effectivePerfGoal - finalState.perfection,
-    );
-    const projectedSuccessChance = calculateFinishSuccessChance(
-      finalState,
-      targetCompletion,
-    );
-    const turnsRemaining = stateWillAutoFinish(finalState)
-      ? 0
-      : estimateTurnsRemainingFromContext(
-          compRemaining,
-          perfRemaining,
-          scoringCtx,
+      // The path was chosen from survival-conditioned resources, so replay it
+      // from the same states: the planned end state describes the line in which
+      // the plan survives, and every listed step stays playable. The first
+      // move's own preview above keeps its EV resources.
+      let finalState = stateAfterFirstMove;
+      let displayCondition = firstMoveConditionState.nextCondition;
+      let displayQueue = firstMoveConditionState.nextQueue;
+      for (const name of path) {
+        if (
+          stateWillAutoFinish(finalState) ||
+          isTerminalState(finalState, config, displayCondition)
+        ) {
+          break;
+        }
+        const skill = config.skills.find(
+          (candidate) => candidate.name === name,
         );
+        if (!skill) break;
+        const effects = getConditionEffectsForConfig(config, displayCondition);
+        const available = getAvailableSkills(
+          finalState,
+          config,
+          displayCondition,
+        );
+        const safeContext = getGuaranteedSafeStabilizeContext(
+          finalState,
+          available,
+          effects,
+          displayCondition,
+          true,
+        );
+        const next = applySkill(
+          finalState,
+          skill,
+          config,
+          effects,
+          targetCompletion,
+          displayCondition,
+        );
+        if (!next) break;
+        finalState = buildSearchStateForContinuation(
+          finalState,
+          skill,
+          next,
+          effects,
+          displayCondition,
+          safeContext.hasGuaranteedSafeStabilize,
+          safeContext.minimumGuaranteedContinuationStability,
+        ).searchState;
+        const nextCondition = getMostLikelyConditionStateAfterSkill(
+          finalState,
+          displayCondition,
+          displayQueue,
+          skill,
+        );
+        displayCondition = nextCondition.nextCondition;
+        displayQueue = nextCondition.nextQueue;
+      }
 
-    expectedFinalState = {
-      targetsMet: targetsMetForCurrentMode(finalState),
-      outcomeProjection: buildOutcomeProjection(finalState, outcomeBands),
-      completion: finalState.completion,
-      perfection: finalState.perfection,
-      stability: finalState.stability,
-      maxStability: finalState.maxStability,
-      qi: finalState.qi,
-      turnsRemaining: turnsRemaining > 0 ? turnsRemaining : 0,
-      projectedSuccessChance,
+      // Calculate turns remaining (estimate based on progress needed)
+      const compRemaining = Math.max(
+        0,
+        effectiveCompGoal - finalState.completion,
+      );
+      const perfRemaining = Math.max(
+        0,
+        effectivePerfGoal - finalState.perfection,
+      );
+      const projectedSuccessChance = calculateFinishSuccessChance(
+        finalState,
+        targetCompletion,
+      );
+      const turnsRemaining = stateWillAutoFinish(finalState)
+        ? 0
+        : estimateTurnsRemainingFromContext(
+            compRemaining,
+            perfRemaining,
+            scoringCtx,
+          );
+
+      expectedFinalState = {
+        targetsMet: targetsMetForCurrentMode(finalState),
+        outcomeProjection: buildOutcomeProjection(finalState, outcomeBands),
+        completion: finalState.completion,
+        perfection: finalState.perfection,
+        stability: finalState.stability,
+        maxStability: finalState.maxStability,
+        qi: finalState.qi,
+        turnsRemaining: turnsRemaining > 0 ? turnsRemaining : 0,
+        projectedSuccessChance,
+      };
+    }
+
+    // Record final metrics
+    metrics.timeTakenMs = Date.now() - startTime;
+
+    return {
+      status: 'live',
+      recommendation: rankedSkills[0],
+      alternativeSkills: rankedSkills.slice(1),
+      isTerminal: false,
+      targetsMet: targetsMetForCurrentMode(state),
+      optimalRotation,
+      optimalRotationLabels: optimalRotation.map(rotationLabelForName),
+      expectedFinalState,
+      searchMetrics: metrics,
     };
-  }
-
-  // Record final metrics
-  metrics.timeTakenMs = Date.now() - startTime;
-
-  return {
-    status: 'live',
-    recommendation: rankedSkills[0],
-    alternativeSkills: rankedSkills.slice(1),
-    isTerminal: false,
-    targetsMet: targetsMetForCurrentMode(state),
-    optimalRotation,
-    optimalRotationLabels: optimalRotation.map(rotationLabelForName),
-    expectedFinalState,
-    searchMetrics: metrics,
   };
+
+  return { step, finalize };
 }

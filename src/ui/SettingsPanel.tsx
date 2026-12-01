@@ -347,10 +347,10 @@ export function SettingsBody({
         return;
       const next = saveSettings(patch);
       const searchChanged = SEARCH_SETTINGS.some((key) => key in patch);
-      const notify =
-        onSettingsChange ??
-        (searchChanged ? onSearchSettingsChange : undefined);
-      notify?.(next);
+      onSettingsChange?.(next);
+      if (searchChanged) {
+        onSearchSettingsChange?.(next);
+      }
     },
     [onSettingsChange, onSearchSettingsChange],
   );

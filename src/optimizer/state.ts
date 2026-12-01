@@ -26,7 +26,7 @@ function stableStringify(value: unknown): string {
   return `{${parts.join(',')}}`;
 }
 
-function cloneHarmonyData(hd: HarmonyData): HarmonyData {
+export function cloneHarmonyData(hd: HarmonyData): HarmonyData {
   const clone: HarmonyData = {
     recommendedTechniqueTypes: [...hd.recommendedTechniqueTypes],
   };
@@ -73,6 +73,9 @@ function cloneTrackedBuff(buff: TrackedBuff): TrackedBuff {
     stacks: buff.stacks,
     definition: buff.definition,
   };
+  if (buff.buffType !== undefined) {
+    cloned.buffType = buff.buffType;
+  }
   if (buff.internalState) {
     // 0.7.7 added per-instance buff state (True Bifang Flame's blaze, Flame of
     // the Azure Depths' stored Qi). Cloned per state copy so trigger writes on
@@ -692,11 +695,21 @@ export function createStateFromGame(opts: CreateStateOptions): CraftingState {
  * Build ScalingVariables from a CraftingState and config.
  * Used for evaluating Scaling expressions.
  */
+export interface BuildScalingVariableExtras {
+  completionBoost?: number;
+  perfectionBoost?: number;
+  stabilityBoost?: number;
+  qiBoost?: number;
+  resistance?: number;
+  charismaMultiplier?: number;
+}
+
 export function buildScalingVariables(
   state: CraftingState,
   baseControl: number,
   baseIntensity: number,
   maxPool: number,
+  extras?: BuildScalingVariableExtras,
 ): ScalingVariables {
   // 0.7.10: Completion Bonus no longer scales control; it grants +10
   // Perfection Boost per stack, applied to positive perfection gains.
@@ -718,7 +731,8 @@ export function buildScalingVariables(
     maxpool: maxPool,
     toxicity: state.toxicity,
     maxtoxicity: state.maxToxicity,
-    resistance: 0,
+    resistance: extras?.resistance ?? 0,
+    charismaMultiplier: extras?.charismaMultiplier ?? 1,
     itemEffectiveness: state.itemEffectiveness,
     pillsPerRound: 1,
     poolCostFlat: state.poolCostFlat,
@@ -726,9 +740,10 @@ export function buildScalingVariables(
     stabilityCostPercentage: state.stabilityCostPercentage,
     successChanceBonus: state.successChanceBonus,
     stacks: 0, // Set per-buff when evaluating buff effects
-    completionBoost: 0,
-    perfectionBoost: state.completionBonus * 10,
-    stabilityBoost: 0,
-    qiBoost: 0,
+    completionBoost: extras?.completionBoost ?? 0,
+    perfectionBoost:
+      (extras?.perfectionBoost ?? 0) + state.completionBonus * 10,
+    stabilityBoost: extras?.stabilityBoost ?? 0,
+    qiBoost: extras?.qiBoost ?? 0,
   };
 }

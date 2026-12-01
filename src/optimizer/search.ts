@@ -73,7 +73,11 @@ export { recomputeQualityRatings } from './search/ranking';
 
 export { greedySearch } from './search/greedy';
 
-export { lookaheadSearch } from './search/lookahead';
+export {
+  lookaheadSearch,
+  createLookaheadSearchSession,
+  type LookaheadSearchSession,
+} from './search/lookahead';
 
 /**
  * Main optimizer function - uses lookahead by default.

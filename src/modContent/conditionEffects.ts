@@ -4,7 +4,10 @@ import type {
   RecipeConditionEffect,
 } from 'afnm-types';
 
-import { parseRecipeConditionEffects, type ConditionEffect } from '../optimizer';
+import {
+  parseRecipeConditionEffects,
+  type ConditionEffect,
+} from '../optimizer';
 
 type ParsedConditionEffects = Record<CraftingCondition, ConditionEffect[]>;
 

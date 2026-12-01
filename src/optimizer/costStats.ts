@@ -5,7 +5,9 @@ export function combineCostStat(
   contribution: number,
 ): number {
   const value = reduction
-    ? 100 - ((100 - Math.min(100, current)) * (100 - Math.min(100, contribution))) / 100
+    ? 100 -
+      ((100 - Math.min(100, current)) * (100 - Math.min(100, contribution))) /
+        100
     : ((100 + current) * (100 + contribution)) / 100 - 100;
   return Math.round(value * 1e10) / 1e10;
 }

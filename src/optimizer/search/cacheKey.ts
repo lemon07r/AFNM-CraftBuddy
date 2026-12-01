@@ -1,6 +1,8 @@
+import { TURBID_QI_FIRST_STEP } from '../skills';
 import { CraftingState } from '../state';
 
 import type { CraftingConditionType } from './types';
+import { hasConditionTransitionProvider } from './conditions';
 
 export { getNormalizedCacheKey };
 
@@ -73,8 +75,14 @@ function getNormalizedCacheKey(
     perfectionGoal,
     bucketSize,
   );
-  const queueKey =
-    nextConditionQueue.length > 0 ? nextConditionQueue.join('|') : '-';
+  // Local transitions cannot reach the tail within this horizon. Use the same
+  // key for pruned search queues and the full queues used to replay the path.
+  const relevantQueue =
+    !hasConditionTransitionProvider() &&
+    remainingDepth < nextConditionQueue.length
+      ? nextConditionQueue.slice(0, Math.max(0, remainingDepth))
+      : nextConditionQueue;
+  const queueKey = relevantQueue.length > 0 ? relevantQueue.join('|') : '-';
 
   const key = `${state.getCacheKey()}:${compKey}:${perfKey}:${remainingDepth}:${conditionType || 'n'}:${queueKey}`;
   // Generic interceptor expressions can read the full step, not just Su's phase.
@@ -85,5 +93,9 @@ function getNormalizedCacheKey(
       intercepted = true;
     }
   });
-  return intercepted ? `${key}:step:${state.step}` : key;
+  // Cross-step reuse pairs equal remaining depths one real turn apart, so the
+  // absolute step must split keys once Turbid Qi can accrue within the horizon.
+  const stepSensitive =
+    intercepted || state.step + remainingDepth >= TURBID_QI_FIRST_STEP;
+  return stepSensitive ? `${key}:step:${state.step}` : key;
 }
