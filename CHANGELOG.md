@@ -1,5 +1,13 @@
 # Changelog
 
+## 7.5.0 — AFNM 0.7.23
+
+- Retarget to `0.7.23-c7ce6be` and upgrade `afnm-types` to `0.7.23`; `Converging Jade Cauldron`, `Qither Flood`, and `Formless Way`'s updated description are read live from the game.
+- Fix band counts resetting to `0` after crossing band 1: authoritative `recipeStats` targets from Redux are no longer overwritten by the game HUD's `nextThreshold` denominator, and DOM stability fallback no longer double-decays `targetStability` when `recipeStats` is present.
+- Speed up the optimizer (~28% higher fixed-work throughput, `1.06 -> 1.36 nodes/ms`) via direct expression compilation without `Proxy`/`with`, scratch-variable reuse in buff stat folding, skipping unnecessary crit refreshes and mastery-payment branches, and removing duplicate availability/failure checks.
+- Align stat-fold dependencies with the `0.7.23` runtime: fold `maxpool` before `completionBoost`/`perfectionBoost` (`Singularity Dantian`), fold positive-stack `successChanceBonus` before other buff stats (`Nine Fates Flame (IV)`), preserve `successChanceBonus > 1.0`, and prefer `entity.stats.maxtoxicity` over bare realm caps.
+- Fix "Update plan" recalculation losing live `consumedPills`/`trainingMode`/`recipeStats`, align condition-queue normalization across polling and Redux updates, and fix `1 step` vs `steps` pluralization in the Plan header.
+
 ## 7.4.0 — AFNM 0.7.22
 
 - Retarget to 0.7.22-8d9c30e and upgrade `afnm-types` to 0.7.22; multi-flame equipment (`Purifying Flame`'s extra flame slot) and the 0.7.22 quality-cap recipe gate are read live from the game.

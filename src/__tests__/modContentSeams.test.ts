@@ -18,6 +18,7 @@ import {
   normalizeConditionKey,
   normalizeRuntimeCostPercentage,
   pickPositiveGameNumber,
+  resolveCraftTargetsWithDomFallback,
   resolveDomProgressTarget,
   resolveMaxToxicityCap,
   sanitizeNativeCraftingVariables,
@@ -422,5 +423,60 @@ describe('craftStateExtraction: native technique buff gates', () => {
       payload,
     ] as unknown as CraftingTechnique[]);
     expect(skills[0].buffCost).toEqual({ buffName: 'pressure', amount: 2 });
+  });
+});
+
+describe('craftStateExtraction: resolveCraftTargetsWithDomFallback', () => {
+  it('never overwrites explicit Redux targets when DOM shows band-2 nextThreshold or decayed maxStability', () => {
+    // Reproduces the reported snapshot.json bug: perfection crossed band 1
+    // (5445 >= 4740), so the game HUD denominator jumped to 10.9K (10900)
+    // and stability denominator decayed to 56 (60 - 4).
+    const resolved = resolveCraftTargetsWithDomFallback({
+      hasExplicitCompletionTarget: true,
+      hasExplicitPerfectionTarget: true,
+      hasExplicitStabilityTarget: true,
+      targetCompletion: 4740,
+      targetPerfection: 4740,
+      targetStability: 60,
+      currentMaxStability: 56,
+      stabilityPenalty: 4,
+      domCompletionTarget: 4740,
+      domPerfectionTarget: 10900,
+      domStabilityTarget: 56,
+      maxCompletionCap: 10902,
+      maxPerfectionCap: 10902,
+    });
+
+    expect(resolved).toEqual({
+      targetCompletion: 4740,
+      targetPerfection: 4740,
+      targetStability: 60,
+      currentMaxStability: 56,
+      updated: false,
+    });
+  });
+
+  it('reconstructs initial targetStability from DOM currentMaxStability + stabilityPenalty only when missing', () => {
+    const resolved = resolveCraftTargetsWithDomFallback({
+      hasExplicitCompletionTarget: false,
+      hasExplicitPerfectionTarget: false,
+      hasExplicitStabilityTarget: false,
+      targetCompletion: 100,
+      targetPerfection: 100,
+      targetStability: 60,
+      currentMaxStability: 60,
+      stabilityPenalty: 4,
+      domCompletionTarget: 4740,
+      domPerfectionTarget: 4740,
+      domStabilityTarget: 56,
+    });
+
+    expect(resolved).toEqual({
+      targetCompletion: 4740,
+      targetPerfection: 4740,
+      targetStability: 60,
+      currentMaxStability: 56,
+      updated: true,
+    });
   });
 });

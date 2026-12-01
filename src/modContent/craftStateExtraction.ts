@@ -424,6 +424,111 @@ export function resolveDomProgressTarget(params: {
   return domTarget;
 }
 
+export interface DomTargetFallbackInput {
+  hasExplicitCompletionTarget: boolean;
+  hasExplicitPerfectionTarget: boolean;
+  hasExplicitStabilityTarget: boolean;
+  targetCompletion: number;
+  targetPerfection: number;
+  targetStability: number;
+  currentMaxStability: number;
+  stabilityPenalty: number;
+  domCompletionTarget?: number;
+  domPerfectionTarget?: number;
+  domStabilityTarget?: number;
+  maxCompletionCap?: number;
+  maxPerfectionCap?: number;
+  recipe?: RecipeItem;
+  recipeStats?: CraftingRecipeStats;
+}
+
+export interface DomTargetFallbackResult {
+  targetCompletion: number;
+  targetPerfection: number;
+  targetStability: number;
+  currentMaxStability: number;
+  updated: boolean;
+}
+
+/**
+ * Fill only *missing* craft targets from the DOM HUD.
+ *
+ * The game HUD displays `current / Math.min(nextThreshold, flatCap) (flatCap)`,
+ * so once a bar crosses band 1 its DOM denominator jumps to band 2 (`nextThreshold`).
+ * Authoritative targets from Redux `recipeStats` or `recipe` must therefore
+ * never be overwritten by DOM values. Similarly, the DOM stability denominator
+ * is `currentMaxStability` (already reduced by `stabilityPenalty`), not
+ * `initialMaxStability`.
+ */
+export function resolveCraftTargetsWithDomFallback(
+  input: DomTargetFallbackInput,
+): DomTargetFallbackResult {
+  let targetCompletion = input.targetCompletion;
+  let targetPerfection = input.targetPerfection;
+  let targetStability = input.targetStability;
+  let currentMaxStability = input.currentMaxStability;
+  let updated = false;
+
+  if (!input.hasExplicitCompletionTarget) {
+    const domCompletionTarget = resolveDomProgressTarget({
+      domTarget: input.domCompletionTarget,
+      cap: input.maxCompletionCap,
+      recipe: input.recipe,
+      recipeStats: input.recipeStats,
+    });
+    if (
+      domCompletionTarget !== undefined &&
+      domCompletionTarget > 0 &&
+      domCompletionTarget !== targetCompletion
+    ) {
+      targetCompletion = domCompletionTarget;
+      updated = true;
+    }
+  }
+
+  if (!input.hasExplicitPerfectionTarget) {
+    const domPerfectionTarget = resolveDomProgressTarget({
+      domTarget: input.domPerfectionTarget,
+      cap: input.maxPerfectionCap,
+      recipe: input.recipe,
+      recipeStats: input.recipeStats,
+    });
+    if (
+      domPerfectionTarget !== undefined &&
+      domPerfectionTarget > 0 &&
+      domPerfectionTarget !== targetPerfection
+    ) {
+      targetPerfection = domPerfectionTarget;
+      updated = true;
+    }
+  }
+
+  if (
+    !input.hasExplicitStabilityTarget &&
+    input.domStabilityTarget !== undefined &&
+    input.domStabilityTarget > 0
+  ) {
+    if (input.domStabilityTarget !== currentMaxStability) {
+      currentMaxStability = input.domStabilityTarget;
+      updated = true;
+    }
+    const reconstructedStability =
+      input.domStabilityTarget + Math.max(0, input.stabilityPenalty);
+    if (reconstructedStability !== targetStability) {
+      targetStability = reconstructedStability;
+      updated = true;
+    }
+  }
+
+  return {
+    targetCompletion,
+    targetPerfection,
+    targetStability,
+    currentMaxStability,
+    updated,
+  };
+}
+
 export function sanitizeNativeCraftingVariables(
   raw: unknown,
 ): Record<string, number> | undefined {

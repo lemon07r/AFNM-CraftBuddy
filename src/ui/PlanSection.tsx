@@ -43,7 +43,11 @@ export function PlanSection({
   return (
     <Disclosure
       title="Plan"
-      meta={rotation.length ? `${rotation.length} steps` : undefined}
+      meta={
+        rotation.length
+          ? `${rotation.length} ${rotation.length === 1 ? 'step' : 'steps'}`
+          : undefined
+      }
     >
       <Typography
         component="p"

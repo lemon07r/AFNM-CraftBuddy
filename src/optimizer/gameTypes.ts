@@ -607,7 +607,7 @@ export function calculateExpectedCritMultiplier(
  */
 const EXPRESSION_CACHE = new Map<
   string,
-  (scope: Record<string, number | ((...args: number[]) => number)>) => number
+  (variables: ScalingVariables) => number
 >();
 const MAX_EXPRESSION_CACHE_SIZE = 256;
 const MAX_EXPRESSION_LENGTH = 1024;
@@ -663,9 +663,7 @@ function normalizeVariableKey(key: string): string {
 
 function cacheCompiledExpression(
   eqn: string,
-  compiled: (
-    scope: Record<string, number | ((...args: number[]) => number)>,
-  ) => number,
+  compiled: (variables: ScalingVariables) => number,
 ): void {
   if (
     !EXPRESSION_CACHE.has(eqn) &&
@@ -699,11 +697,7 @@ function getVariableValue(variables: ScalingVariables, key: string): number {
 
 function compileExpression(
   eqn: string,
-):
-  | ((
-      scope: Record<string, number | ((...args: number[]) => number)>,
-    ) => number)
-  | null {
+): ((variables: ScalingVariables) => number) | null {
   if (EXPRESSION_CACHE.has(eqn)) {
     return EXPRESSION_CACHE.get(eqn)!;
   }
@@ -744,6 +738,50 @@ function compileExpression(
   );
 
   try {
+    if (!/\.[a-zA-Z_]/.test(normalized)) {
+      const decls = Array.from(referencedSymbols)
+        .map((sym) => `const ${sym} = __vars[${JSON.stringify(sym)}] ?? 0;`)
+        .join(' ');
+      const fastFn = new Function(
+        '__vars',
+        'floor',
+        'ceil',
+        'round',
+        'min',
+        'max',
+        'abs',
+        `"use strict"; ${decls} return (${normalized});`,
+      ) as (
+        __vars: ScalingVariables,
+        floor: typeof Math.floor,
+        ceil: typeof Math.ceil,
+        round: typeof Math.round,
+        min: typeof Math.min,
+        max: typeof Math.max,
+        abs: typeof Math.abs,
+      ) => unknown;
+
+      const wrapped = (variables: ScalingVariables): number => {
+        const result = fastFn(
+          variables,
+          Math.floor,
+          Math.ceil,
+          Math.round,
+          Math.min,
+          Math.max,
+          Math.abs,
+        );
+        if (typeof result === 'boolean') {
+          return result ? 1 : 0;
+        }
+        return typeof result === 'number' && Number.isFinite(result)
+          ? result
+          : 0;
+      };
+      cacheCompiledExpression(eqn, wrapped);
+      return wrapped;
+    }
+
     const fn = new Function(
       'scope',
       `with (scope) { return (${normalized}); }`,
@@ -751,9 +789,16 @@ function compileExpression(
       scope: Record<string, number | ((...args: number[]) => number)>,
     ) => unknown;
 
-    const wrapped = (
-      scope: Record<string, number | ((...args: number[]) => number)>,
-    ): number => {
+    const wrapped = (variables: ScalingVariables): number => {
+      const scope: Record<string, number | ((...args: number[]) => number)> = {
+        floor: Math.floor,
+        ceil: Math.ceil,
+        round: Math.round,
+        min: Math.min,
+        max: Math.max,
+        abs: Math.abs,
+        ...variables,
+      };
       const proxy = new Proxy(scope, {
         has: () => true,
         get: (
@@ -801,16 +846,7 @@ export function evalExpression(
     return 0;
   }
 
-  const scope: Record<string, number | ((...args: number[]) => number)> = {
-    floor: Math.floor,
-    ceil: Math.ceil,
-    round: Math.round,
-    min: Math.min,
-    max: Math.max,
-    abs: Math.abs,
-    ...variables,
-  };
-  return compiled(scope);
+  return compiled(variables);
 }
 
 /**
@@ -883,6 +919,8 @@ export function evaluateScaling(
     result = Math.floor(result);
   } else if (result < -10) {
     result = Math.ceil(result);
+  } else if (Number.isInteger(result)) {
+    if (result === 0) result = 0;
   } else {
     result = parseFloat(result.toFixed(Math.abs(result) < 0.01 ? 4 : 2));
     if (result % 1 === 0) {

@@ -1,6 +1,6 @@
 # Mechanics parity
 
-Current contracts for AFNM **0.7.22**, plus explicit model gaps. Installed-runtime evidence wins over local tests or prose. [Runtime evidence](RUNTIME_EVIDENCE.md#current-state) indexes the audits; [Development](DEVELOPMENT.md#validation-matrix) explains validation.
+Current contracts for AFNM **0.7.23**, plus explicit model gaps. Installed-runtime evidence wins over local tests or prose. [Runtime evidence](RUNTIME_EVIDENCE.md#current-state) indexes the audits; [Development](DEVELOPMENT.md#validation-matrix) explains validation.
 
 ## Evidence and scope
 
@@ -62,7 +62,8 @@ Technique stability and maximum-stability effects share one action-success branc
 | Expressions | An empty expression evaluates to 0, as in the runtime evaluator. |
 | Illume Crucible seal | `sealedMaxStability` forces normal maximum decay and blocks positive maximum restoration. |
 | Turbid Qi | First stack after the step bump to 100, then every three steps, taxing subsequent actions. |
-| Boost stats | Completion/perfection/stability/Qi boosts affect positive gains after crit with flooring, not costs/max-stability/harmony. Completion Bonus adds **10 `perfectionBoost` per stack** once; skip its generic stat fold to avoid double application. |
+| Boost stats | Completion/perfection/stability/Qi boosts affect positive gains after crit with flooring, not costs/max-stability/harmony. Completion Bonus adds **10 `perfectionBoost` per stack** once; skip its generic stat fold to avoid double application. `completionBoost`/`perfectionBoost` read buff-folded `maxpool` (`_Oo`, 0.7.23 §23). |
+| Stat-fold dependencies | Non-`successChanceBonus` buff stats (including `Nine Fates Flame (IV)`) read positive-stack buff-folded `successChanceBonus`; live entity `successChanceBonus` is not clamped to `1` on extraction (`_Oo`, §23). |
 | Quality caps | `bonusMaximumQuality` is summed in `src/modContent/qualityCap.ts` with equations stripped, stacks fixed at one and per-buff floors, then passed to native cap getters as the fourth argument. 0.7.22 gates those extra steps in the native cap getters on quality-based or custom-threshold recipes. |
 
 ### Crit fast paths
@@ -102,6 +103,7 @@ Absent live state seeds from the **current bars**, matching runtime lazy seeding
 ## Integration contracts
 
 - Read live techniques and buffs rather than hardcoding magnitudes; display names use `techniqueDisplayName()`, canonical lookups use internal `name`.
+- Authoritative `recipeStats` targets from Redux are never overwritten by DOM `X/Y` denominators (which switch to `nextThreshold` after crossing band 1, and show decayed `currentMaxStability` rather than `initialMaxStability`). DOM fallback fills only missing targets. `entity.stats.maxtoxicity` takes precedence over bare realm caps when positive.
 - Preserve all harmony variants/provenance, cost channels, droplets, buff definitions/state, mastery entries and item state across clones, caches, extraction, replay and worker wire inputs.
 - Native auto-use is the real technique-handler prehook, using the ordinary item reducer/effects. CraftBuddy executes through that UI control when active; direct dispatch would bypass consumption. Manual pills, auto pills and reagents share the per-round counter.
 - Native selection uses inventory/item-name limits, reagent `maximumRecipeRealm` gating (0.7.22+, `isReagentAllowedForRecipeRealm`), cumulative toxicity and conservative slot-condition handling locally. Quick-access item extraction applies the same `maximumRecipeRealm` check. That conservative projection is not an exact future auto-use simulator.

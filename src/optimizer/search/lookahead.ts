@@ -385,6 +385,7 @@ function runLookaheadSearch(
       currentConditionAtDepth,
       targetCompletion,
       targetPerfection,
+      displayState,
     );
     const requiresProbabilisticSurvival =
       fatalTechniqueFailure ||
@@ -637,6 +638,8 @@ function runLookaheadSearch(
         conditionEffectsAtDepth,
         targetCompletion,
         currentConditionAtDepth,
+        0,
+        { skipCanApplyCheck: true },
       );
       if (nextState === null) {
         continue;

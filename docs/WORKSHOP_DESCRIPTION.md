@@ -3,19 +3,20 @@
 
 CraftBuddy reads your live craft, simulates possible continuations, and recommends the next action — and [i]why[/i].
 
-[b]CraftBuddy 7.4.0 — for game version 0.7.22.[/b]
+[b]CraftBuddy 7.5.0 — for game version 0.7.23.[/b]
 
 [hr][/hr]
 
 [h1]What's New in v7[/h1]
-Latest in 7.4.0 (for game version 0.7.22):
+Latest in 7.5.0 (for game version 0.7.23):
 
 [list]
-[*] [b]One-click Auto in the top bar[/b] — click [b]Auto[/b] right in the panel header to start automatic crafting immediately with your chosen policy, without opening the Automatic crafting section. While running, it switches to [b]Stop[/b] in place.
-[*] [b]AFNM 0.7.22 support[/b] — updated for 0.7.22-8d9c30e and ModAPI 0.7.22, including multi-flame equipment (`Purifying Flame`'s extra flame slot), the 0.7.22 quality-cap gate, and reagent realm gating (`Abundant Reagent` is no longer proposed or treated as active on higher-realm recipes).
+[*] [b]AFNM 0.7.23 support[/b] — updated for 0.7.23-c7ce6be and ModAPI 0.7.23, including stat-fold alignment for `Nine Fates Flame (IV)` and `Singularity Dantian`.
+[*] [b]Bands & stability target fix[/b] — fixed band counts dropping back to 0 after filling band 1 (due to the HUD switching to the band-2 threshold) and fixed stability target double-decay.
+[*] [b]Faster search[/b] — ~28% higher search throughput on complex late-game crafts via faster expression evaluation and reduced per-node overhead.
 [/list]
 
-Also in v7: movable and resizable overlay, Inter typography with 90–135% Text size scaling, dark companion panel and settings redesign, 0.7.21 support, Lanternheart Flame simulation, Forge heat and harmony accuracy fixes, smarter risk handling, exact crit and overcrit simulation, companion simulation, keyboard and screen-reader friendly settings (also in the game's mod options), more accurate Qi and stability, faster search, "Craft failed" results, and no more Rust/WASM option.
+Also in v7: top-bar Auto/Stop toggle, multi-flame & reagent realm gating (0.7.22), movable and resizable overlay, Inter typography with 90–135% Text size scaling, dark companion panel and settings redesign, 0.7.21 support, Lanternheart Flame simulation, Forge heat and harmony accuracy fixes, smarter risk handling, exact crit and overcrit simulation, companion simulation, keyboard and screen-reader friendly settings, more accurate Qi and stability, and "Craft failed" results.
 
 [hr][/hr]
 

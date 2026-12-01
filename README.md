@@ -2,7 +2,7 @@
 
 A crafting assistant for **Ascend From Nine Mountains**. It reads your live craft, searches ahead and recommends the next technique, with optional auto-crafting.
 
-CraftBuddy **7.4.0**, built for AFNM **0.7.22-8d9c30e**. [What's changed](CHANGELOG.md).
+CraftBuddy **7.5.0**, built for AFNM **0.7.23-c7ce6be**. [What's changed](CHANGELOG.md).
 
 ![CraftBuddy Workshop preview](pictures/workshop_preview.png)
 

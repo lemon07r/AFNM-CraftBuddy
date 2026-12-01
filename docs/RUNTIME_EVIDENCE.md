@@ -9,6 +9,7 @@
 
 ## Current state
 
+- **§23** is the 0.7.23-c7ce6be retarget audit: crafting slice unchanged; Formless Way tooltip updated to +50% (complexity multiplier already 1.5); Converging Jade Cauldron, Qither Flood, and HUD `nextThreshold` denominator behavior verified; `_Oo` stat-fold pre-pass for `maxpool` and `successChanceBonus` aligned.
 - **§22** is the 0.7.22-8d9c30e retarget audit: crafting engine and ModAPI surface unchanged; multi-flame equipment (`Purifying Flame`'s `extraFlameSlots`) and the quality-cap recipe gate are read/inherited live; reagent `maximumRecipeRealm` gating (`Abundant Reagent`) is added and mirrored.
 - **§21** is the 0.7.21-6b1d439 retarget audit: crafting engine unchanged; balance changes are game data read live; condition/harmony flag variables (first used by Lanternheart Flame) are now supplied.
 - **§20** is the 0.7.20-101cd1d retarget audit: resource-scope interceptors, Forge heat band buffs, additive harmony buffs, exact crit/overcrit and buff bar crits, and new stats/triggers.
@@ -21,7 +22,7 @@
 - **7.0 retirement:** references below to Rust or two engines describe historical audits only. The experimental prior and mirror are removed; there is no ongoing cross-engine maintenance duty. The transition golden now protects TypeScript behavior (see `docs/ENGINE_DECISIONS.md`).
 
 Findings extracted from the **installed** AFNM runtime, most recently
-**0.7.22-8d9c30e** (section 22). Earlier sections retain their historical build
+**0.7.23-c7ce6be** (section 23). Earlier sections retain their historical build
 citations. The runtime is the sole authority here: where a tooltip, a
 patch note, or an earlier CraftBuddy note disagrees with the code below, the code
 below wins.
@@ -1915,3 +1916,28 @@ The crafting slice reducers (`initCrafting`, `executeTechnique`, `setCraftResult
 ### Quality cap boost gating
 
 `JDo` (`G:8613176`, called by `$Do` / `GP`) now applies `maxStepsBoost` (`bonusMaximumQuality`) only when `kDo(recipe) === 'quality' || (recipe.customThreshold !== undefined && recipe.customThreshold.threshold > 0)` (`kDo` at `G:8607685`). CraftBuddy delegates cap calculation to `modAPI.utils.getMaxCompletion` and `modAPI.utils.getMaxPerfection` with `maxStepsBoost`, so it inherits this gate automatically.
+
+## 23. AFNM 0.7.23 retarget audit (CraftBuddy 7.5.0)
+
+Read-only inspection of the installed Steam build `0.7.23-c7ce6be` (extractor cache key `2041467513-1796072486952`) against `0.7.22-8d9c30e` (`2031394318-1795825322087`), plus `afnm-types` `0.7.22 -> 0.7.23`. Offsets are zero-based character positions in the extracted `dist-electron/Game.js` (`G`).
+
+### Crafting slice and ModAPI surface
+
+The crafting slice reducers (`G:16045870`), effect interceptors (`G:704219`), quality-cap getters (`G:7512866`), and crafting `ModAPI` utilities are unchanged in behavior from `0.7.22`. `afnm-types` upgrades cleanly to `0.7.23` (adding Spatial Ring item-action UI helpers, `iconSegments` on crafting buffs, `minimumValue` on item upgrades, `savedProduction` on recipes, and MCP crafting helpers).
+
+- `Formless Way` (`G:9068685`) updated its description string from `<num>100%</num>` to `<num>50%</num>` (matching its existing `complexityMultiplier: 1.5`).
+- `inactiveBuffs` (`G:9043334`) tracks negated/depleted buffs on the player entity for UI segment/cooldown display; `buffs` remains the active list.
+- `Converging Jade Cauldron` (`G:7102065`) uses one unnumbered buff across all six tiers (`perfectionGained` -> `completion` 30% via `eqn: 'amount / 100'`, `onFusion: [{ kind: 'negate' }]`).
+- `Qi Flood Cauldron` / `Qither Flood` (`G:7032933`) uses `buff: 'self' == 7` to apply `maxStability -1` and reset stacks via `additiveEqn: '1'`.
+
+### HUD denominator vs `recipeStats` targets
+
+The crafting HUD (`G:18901000`) renders each bar as:
+
+`Math.floor(progress) / Math.min(band.nextThreshold, cap.flat) (cap.flat)`
+
+Once a bar crosses band 1 (`progress >= recipeStats.perfection`), `band.nextThreshold` jumps to the cumulative threshold of band 2 (e.g. `4740 -> 10900` on `4.74K -> 10.9K`). Authoritative `crafting.recipeStats` targets in Redux must therefore never be overwritten by DOM `X/Y` denominators, and the DOM stability denominator (`currentMaxStability`) must not overwrite `targetStability` (`initialMaxStability`).
+
+### Stat-fold pre-pass (`_Oo`)
+
+`_Oo` (`G:8621400`) pre-folds `maxpool` when evaluating `completionBoost` or `perfectionBoost` (used by `Singularity Dantian`), and pre-folds positive-stack `successChanceBonus` buffs when evaluating any other stat (used by `Nine Fates Flame (IV)`'s `max(0, successChanceBonus * 100 - 100)` critchance equation). `applyBuffStatContributions` in `src/optimizer/skills.ts` and `successChanceBonus` extraction in `src/modContent/index.ts` now match this behavior without clamping `successChanceBonus` to `1`.

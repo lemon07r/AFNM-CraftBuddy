@@ -8,6 +8,7 @@ import {
   calculateSkillGains,
   applySkill,
   calculateActionSurvivabilityFloor,
+  getAppliedActionSuccessChance,
   getSurvivalConditionedState,
 } from '../skills';
 
@@ -202,10 +203,14 @@ function hasFatalTechniqueFailure(
   currentCondition: CraftingConditionType,
   targetCompletion: number,
   targetPerfection: number,
+  displayState?: CraftingState,
 ): boolean {
   // Expected stability can stay positive when success restores stability, so
   // the failure transition is the only reliable test.
   if (skill.actionKind === 'item') return false;
+  if (displayState && getAppliedActionSuccessChance(displayState) === 1) {
+    return false;
+  }
   const expected = calculateSkillGains(state, skill, config, conditionEffects, {
     currentCondition,
   });

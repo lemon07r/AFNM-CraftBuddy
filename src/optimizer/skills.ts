@@ -478,6 +478,8 @@ const masteryStabilityProjections = new WeakMap<
   StabilityProjection
 >();
 
+const appliedActionSuccessChances = new WeakMap<CraftingState, number>();
+
 const appliedActionInputs = new WeakMap<
   CraftingState,
   {
@@ -489,6 +491,14 @@ const appliedActionInputs = new WeakMap<
     successChance?: number;
   }
 >();
+
+export function getAppliedActionSuccessChance(
+  appliedState: CraftingState | undefined,
+): number | undefined {
+  return appliedState
+    ? appliedActionSuccessChances.get(appliedState)
+    : undefined;
+}
 
 export interface SkillGainOptions {
   successChance?: number;
@@ -504,6 +514,11 @@ export interface SkillGainOptions {
    * `Condition__<label>` flag (Balanced when omitted, as in `applySkill`).
    */
   currentCondition?: string;
+  /**
+   * Internal search fast path: caller already verified `canApplySkill` via
+   * `getAvailableSkills` for the exact same `(state, config, currentCondition)`.
+   */
+  skipCanApplyCheck?: boolean;
 }
 
 export interface OptimizerConfig {
@@ -971,6 +986,51 @@ const localCritStats = new WeakMap<
   BuffDefinition,
   Array<[CritStatKey, Scaling]> | null
 >();
+const buffEffectsReadCritCache = new WeakMap<BuffDefinition, boolean>();
+
+function buffDefinitionMayReadCrit(
+  definition: BuffDefinition | undefined,
+): boolean {
+  if (!definition) return false;
+  const cached = buffEffectsReadCritCache.get(definition);
+  if (cached !== undefined) return cached;
+  const scanEffects = (effects: BuffEffect[] | undefined): boolean => {
+    if (!effects) return false;
+    for (const effect of effects) {
+      if (!effect) continue;
+      if (effect.kind === 'completion' || effect.kind === 'perfection') {
+        return true;
+      }
+      if (
+        effect.condition?.kind === 'condition' &&
+        /crit/i.test(effect.condition.condition)
+      ) {
+        return true;
+      }
+      const scalings = [effect.amount, effect.stacks, effect.value];
+      for (const s of scalings) {
+        if (!s) continue;
+        if (
+          (s.stat && critStatKeys.has(s.stat)) ||
+          (s.scaling && critStatKeys.has(s.scaling)) ||
+          (s.eqn && /crit/i.test(s.eqn)) ||
+          (s.additiveEqn && /crit/i.test(s.additiveEqn))
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  const result =
+    scanEffects(definition.effects) ||
+    scanEffects(definition.onFusion) ||
+    scanEffects(definition.onRefine) ||
+    scanEffects(definition.onStabilize) ||
+    scanEffects(definition.onSupport);
+  buffEffectsReadCritCache.set(definition, result);
+  return result;
+}
 
 /** Constants and stack-only scalings need no entity frame. Unknown fields or
  * expressions retain the full fold, including all of its live dependencies. */
@@ -1087,14 +1147,23 @@ function isDerivedHarmonyBuff(
       data.additionalData?.alchemicalReactionModifiers !== undefined);
   if (!active) return false;
   const names = DERIVED_HARMONY_BUFF_NAMES[type] ?? [];
-  return [buffKey, tracked.name || buffKey].some((name) => {
-    const normalized = normalizeBuffName(name);
-    // Preserve the existing Heat (*) prefix match, including old plain Heat.
-    return (
-      names.includes(normalized) ||
-      (type === 'forge' && normalized.startsWith('heat_('))
-    );
-  });
+  const normalizedKey = normalizeBuffName(buffKey);
+  if (
+    names.includes(normalizedKey) ||
+    (type === 'forge' && normalizedKey.startsWith('heat_('))
+  ) {
+    return true;
+  }
+  if (tracked.name && tracked.name !== buffKey) {
+    const normalizedName = normalizeBuffName(tracked.name);
+    if (
+      names.includes(normalizedName) ||
+      (type === 'forge' && normalizedName.startsWith('heat_('))
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** Keep both stats and buff-count reads free of replaced live harmony buffs. */
@@ -1822,21 +1891,53 @@ function buildTechniqueScalingBase(
   return vars;
 }
 
+function isExcludedHarmonyFoldBuff(normalizedBuff: string): boolean {
+  return (
+    normalizedBuff === COMPLETION_BONUS_BUFF_KEY ||
+    normalizedBuff === 'inscription' ||
+    normalizedBuff === 'captivating_cadence' ||
+    normalizedBuff === 'captivating_cadence_chain'
+  );
+}
+
 function applyBuffStatContributions(
   state: CraftingState,
   vars: ScalingVariables,
   masteryUpgrades: MasteryUpgradeMap = EMPTY_MASTERY_UPGRADES,
   activeBuffs: ActiveBuffMap = state.buffs,
 ): ScalingVariables {
-  const buffDefinitions = Array.from(activeBuffs.values())
-    .map((tracked) => tracked.definition)
-    .filter((definition): definition is BuffDefinition => Boolean(definition));
-  const hasExplicitControlBuff = buffDefinitions.some(
-    (definition) => definition.stats?.control !== undefined,
-  );
-  const hasExplicitIntensityBuff = buffDefinitions.some(
-    (definition) => definition.stats?.intensity !== undefined,
-  );
+  let hasExplicitControlBuff = false;
+  let hasExplicitIntensityBuff = false;
+  let hasMaxPoolBuff = false;
+  let hasBoostBuff = false;
+  let hasSuccessChanceBonusBuff = false;
+  activeBuffs.forEach((tracked, buffKey) => {
+    const stats = tracked.definition?.stats;
+    if (!stats) return;
+    if (stats.control !== undefined) hasExplicitControlBuff = true;
+    if (stats.intensity !== undefined) hasExplicitIntensityBuff = true;
+    if (
+      stats.maxpool !== undefined ||
+      stats.completionBoost !== undefined ||
+      stats.perfectionBoost !== undefined ||
+      (tracked.stacks > 0 && stats.successChanceBonus !== undefined)
+    ) {
+      const normalized = normalizeBuffName(
+        tracked.definition?.name || tracked.name || buffKey,
+      );
+      if (isExcludedHarmonyFoldBuff(normalized)) return;
+      if (stats.maxpool !== undefined) hasMaxPoolBuff = true;
+      if (
+        stats.completionBoost !== undefined ||
+        stats.perfectionBoost !== undefined
+      ) {
+        hasBoostBuff = true;
+      }
+      if (tracked.stacks > 0 && stats.successChanceBonus !== undefined) {
+        hasSuccessChanceBonusBuff = true;
+      }
+    }
+  });
 
   // Legacy scoring/sim fast path only. Expression-gated and definition-driven
   // buffs (False Fusion / Strive for Completion, Soulflame, etc.) contribute
@@ -1856,6 +1957,62 @@ function applyBuffStatContributions(
     intensity,
   };
 
+  // Runtime `_Oo` pre-folds `maxpool` when evaluating completion/perfection
+  // boosts (e.g. Singularity Dantian) and positive-stack `successChanceBonus`
+  // when evaluating other stats (e.g. Nine Fates Flame IV).
+  let foldedMaxPool = vars.maxpool;
+  if (hasMaxPoolBuff && hasBoostBuff) {
+    activeBuffs.forEach((tracked, buffKey) => {
+      const scaling = tracked.definition?.stats?.maxpool;
+      if (!scaling) return;
+      const normalized = normalizeBuffName(
+        tracked.definition?.name || tracked.name || buffKey,
+      );
+      if (isExcludedHarmonyFoldBuff(normalized)) return;
+      const evalScope = isLiteralScaling(scaling)
+        ? vars
+        : {
+            ...vars,
+            ...tracked.definition?.additionalVariables,
+            ...tracked.internalState,
+            stacks: tracked.stacks,
+          };
+      foldedMaxPool += evaluateScalingWithMasteryUpgrades(
+        scaling,
+        masteryUpgrades,
+        evalScope,
+        0,
+      );
+    });
+  }
+
+  let foldedSuccessChanceBonus = vars.successChanceBonus;
+  if (hasSuccessChanceBonusBuff) {
+    activeBuffs.forEach((tracked, buffKey) => {
+      if (tracked.stacks <= 0) return;
+      const scaling = tracked.definition?.stats?.successChanceBonus;
+      if (!scaling) return;
+      const normalized = normalizeBuffName(
+        tracked.definition?.name || tracked.name || buffKey,
+      );
+      if (isExcludedHarmonyFoldBuff(normalized)) return;
+      const evalScope = isLiteralScaling(scaling)
+        ? vars
+        : {
+            ...vars,
+            ...tracked.internalState,
+            stacks: tracked.stacks,
+          };
+      foldedSuccessChanceBonus += evaluateScalingWithMasteryUpgrades(
+        scaling,
+        masteryUpgrades,
+        evalScope,
+        0,
+      );
+    });
+  }
+
+  let scratchEvalVars: ScalingVariables | undefined;
   activeBuffs.forEach((tracked, buffKey) => {
     const definition = tracked.definition;
     if (!definition?.stats) return;
@@ -1866,20 +2023,28 @@ function applyBuffStatContributions(
     const normalizedBuff = normalizeBuffName(
       definition.name || tracked.name || buffKey,
     );
-    if (
-      normalizedBuff === COMPLETION_BONUS_BUFF_KEY ||
-      normalizedBuff === 'inscription' ||
-      normalizedBuff === 'captivating_cadence' ||
-      normalizedBuff === 'captivating_cadence_chain'
-    ) {
+    if (isExcludedHarmonyFoldBuff(normalizedBuff)) {
       return;
     }
-    // Literal stats never read a buff-local scope. Build that relatively large
-    // frame lazily, and only once, if a stat actually has scaling/expression data.
+    const entries = getBuffStatEntries(definition.stats);
+    let hasNonLiteral = false;
+    for (let i = 0; i < entries.length; i++) {
+      const scaling = entries[i][1];
+      if (scaling && !isLiteralScaling(scaling)) {
+        hasNonLiteral = true;
+        break;
+      }
+    }
+
     let evalVars: ScalingVariables | undefined;
-    for (const [statKey, scaling] of getBuffStatEntries(definition.stats)) {
-      if (!scaling) continue;
-      if (!isLiteralScaling(scaling) && !evalVars) {
+    let savedNormalized: number | undefined;
+    let hadNormalized = false;
+    let savedBuffKey: number | undefined;
+    let hadBuffKey = false;
+    let usedScratch = false;
+
+    if (hasNonLiteral) {
+      if (definition.additionalVariables || tracked.internalState) {
         evalVars = {
           ...vars,
           ...definition.additionalVariables,
@@ -1902,13 +2067,67 @@ function applyBuffStatContributions(
           }
         }
         evalVars.stacks = tracked.stacks;
+      } else {
+        usedScratch = true;
+        if (!scratchEvalVars) {
+          scratchEvalVars = { ...vars };
+        }
+        evalVars = scratchEvalVars;
+        evalVars.stacks = tracked.stacks;
+        if (tracked.stacks > 0) {
+          if (normalizedBuff) {
+            hadNormalized = Object.prototype.hasOwnProperty.call(
+              evalVars,
+              normalizedBuff,
+            );
+            savedNormalized = evalVars[normalizedBuff];
+            evalVars[normalizedBuff] = tracked.stacks;
+          }
+          if (buffKey !== normalizedBuff) {
+            hadBuffKey = Object.prototype.hasOwnProperty.call(
+              evalVars,
+              buffKey,
+            );
+            savedBuffKey = evalVars[buffKey];
+            evalVars[buffKey] = tracked.stacks;
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < entries.length; i++) {
+      const [statKey, scaling] = entries[i];
+      if (!scaling) continue;
+      let scope = evalVars ?? vars;
+      if (evalVars) {
+        if (hasSuccessChanceBonusBuff && statKey !== 'successChanceBonus') {
+          evalVars.successChanceBonus = foldedSuccessChanceBonus;
+        } else if (hasSuccessChanceBonusBuff) {
+          evalVars.successChanceBonus = vars.successChanceBonus;
+        }
+        if (
+          hasMaxPoolBuff &&
+          (statKey === 'completionBoost' || statKey === 'perfectionBoost')
+        ) {
+          evalVars.maxpool = foldedMaxPool;
+        } else if (hasMaxPoolBuff) {
+          evalVars.maxpool = vars.maxpool;
+        }
       }
       const raw = evaluateScalingWithMasteryUpgrades(
         scaling,
         masteryUpgrades,
-        evalVars ?? vars,
+        scope,
         0,
       );
+      if (evalVars) {
+        if (hasSuccessChanceBonusBuff) {
+          evalVars.successChanceBonus = vars.successChanceBonus;
+        }
+        if (hasMaxPoolBuff) {
+          evalVars.maxpool = vars.maxpool;
+        }
+      }
       switch (statKey) {
         case 'qiCostReduction':
         case 'qiCostPenalty':
@@ -1940,6 +2159,20 @@ function applyBuffStatContributions(
           }
           adjustedVars[statKey] = currentValue + raw;
           break;
+        }
+      }
+    }
+
+    if (usedScratch && evalVars) {
+      evalVars.stacks = vars.stacks;
+      if (tracked.stacks > 0) {
+        if (normalizedBuff) {
+          if (hadNormalized) evalVars[normalizedBuff] = savedNormalized!;
+          else delete evalVars[normalizedBuff];
+        }
+        if (buffKey !== normalizedBuff) {
+          if (hadBuffKey) evalVars[buffKey] = savedBuffKey!;
+          else delete evalVars[buffKey];
         }
       }
     }
@@ -2525,18 +2758,31 @@ export function calculateEffectiveActionCosts(
   // Only run the heavier runtime-derivation path when active buffs
   // can actually modify costs. This avoids unnecessary overhead in search.
   if (config) {
-    const hasCostAffectingBuff = Array.from(activeBuffs.values()).some(
-      (tracked) =>
-        Boolean(
-          tracked.definition?.stats?.poolCostFlat ||
-          tracked.definition?.stats?.qiCostReduction ||
-          tracked.definition?.stats?.qiCostPenalty ||
-          tracked.definition?.stats?.stabilityCostReduction ||
-          tracked.definition?.stats?.stabilityCostPenalty ||
-          tracked.definition?.stats?.poolCostPercentage ||
-          tracked.definition?.stats?.stabilityCostPercentage,
-        ),
-    );
+    let hasCostAffectingBuff = false;
+    let hasPoolCostPercentageBuff = false;
+    let hasStabilityCostPercentageBuff = false;
+    activeBuffs.forEach((tracked) => {
+      const stats = tracked.definition?.stats;
+      if (!stats) return;
+      if (stats.poolCostPercentage !== undefined) {
+        hasPoolCostPercentageBuff = true;
+        hasCostAffectingBuff = true;
+      }
+      if (stats.stabilityCostPercentage !== undefined) {
+        hasStabilityCostPercentageBuff = true;
+        hasCostAffectingBuff = true;
+      }
+      if (
+        !hasCostAffectingBuff &&
+        (stats.poolCostFlat ||
+          stats.qiCostReduction ||
+          stats.qiCostPenalty ||
+          stats.stabilityCostReduction ||
+          stats.stabilityCostPenalty)
+      ) {
+        hasCostAffectingBuff = true;
+      }
+    });
     const baseHarmonyMods = getHarmonyStatModifiers(
       state.harmonyData,
       config.craftingType,
@@ -2569,11 +2815,7 @@ export function calculateEffectiveActionCosts(
       // Compatibility percentages are not runtime cost channels. Their old
       // floor/ratio applies only on the side that actually has a legacy buff;
       // otherwise it would truncate a fractional modern baseline (84.5 -> 84).
-      if (
-        Array.from(activeBuffs.values()).some(
-          (buff) => buff.definition?.stats?.poolCostPercentage !== undefined,
-        )
-      ) {
+      if (hasPoolCostPercentageBuff) {
         legacyQiMultiplier =
           normalizeRuntimeCostPercentage(
             Math.floor(
@@ -2583,12 +2825,7 @@ export function calculateEffectiveActionCosts(
             ),
           ) / Math.max(1e-10, state.poolCostPercentage);
       }
-      if (
-        Array.from(activeBuffs.values()).some(
-          (buff) =>
-            buff.definition?.stats?.stabilityCostPercentage !== undefined,
-        )
-      ) {
+      if (hasStabilityCostPercentageBuff) {
         legacyStabilityMultiplier =
           normalizeRuntimeCostPercentage(
             Math.floor(
@@ -3981,6 +4218,122 @@ function evaluateMasteryPhaseCondition(
   );
 }
 
+function canMasteryEffectsAffectPayment(
+  start: CraftingState,
+  config: OptimizerConfig,
+  entries: EffectMastery[],
+): boolean {
+  const active = getResolvedActiveBuffs(start, config);
+  const activeTriggerNames = new Set<string>();
+  const activePaymentBuffKeys = new Set<string>();
+  const nonLiteralPaymentBuffs: BuffDefinition[] = [];
+
+  let hasInterceptor = false;
+  active.forEach((buff, key) => {
+    const def = buff.definition;
+    if (!def) return;
+    if (getCraftingEffectInterceptors(def).length > 0) {
+      hasInterceptor = true;
+      return;
+    }
+    if (def.triggeredEffects?.length) {
+      for (const block of def.triggeredEffects) {
+        if (block?.trigger) activeTriggerNames.add(block.trigger);
+      }
+    }
+    if (hasPaymentStats(def)) {
+      activePaymentBuffKeys.add(key);
+      if (!hasConstantActivePaymentStats(def)) {
+        nonLiteralPaymentBuffs.push(def);
+      }
+    }
+  });
+  if (hasInterceptor) return true;
+
+  for (const entry of entries) {
+    if (entry.condition && entry.condition.kind !== 'chance') return true;
+    for (const effect of entry.effects as TechniqueEffect[]) {
+      if (effect.kind === 'createBuff') {
+        const created = effect.buff;
+        if (!created) return true;
+        if (
+          hasPaymentStats(created) ||
+          getCraftingEffectInterceptors(created).length > 0 ||
+          created.triggeredEffects?.length
+        ) {
+          return true;
+        }
+        const createdKey = normalizeBuffName(created.name);
+        if (activePaymentBuffKeys.has(createdKey)) return true;
+        if (
+          activeTriggerNames.has(`stackGained.${created.name}`) ||
+          activeTriggerNames.has(`stackLost.${created.name}`)
+        ) {
+          return true;
+        }
+        if (nonLiteralPaymentBuffs.length > 0) {
+          for (const payDef of nonLiteralPaymentBuffs) {
+            for (const key of PAYMENT_STAT_KEYS) {
+              const scaling = payDef.stats?.[key];
+              if (!scaling) continue;
+              if (
+                scaling.stat ||
+                scaling.scaling ||
+                scaling.customScaling ||
+                scaling.multiplier ||
+                scaling.additiveEqn
+              ) {
+                return true;
+              }
+              if (
+                scaling.eqn &&
+                scaling.eqn !== 'stacks >= 20' &&
+                !/^\s*stacks\s*(>=|>|<=|<|===|==)\s*\d+\s*$/.test(scaling.eqn)
+              ) {
+                return true;
+              }
+            }
+          }
+        }
+      } else if (effect.kind === 'completion') {
+        if (
+          activeTriggerNames.has('completionGained') ||
+          nonLiteralPaymentBuffs.length > 0
+        )
+          return true;
+      } else if (effect.kind === 'perfection') {
+        if (
+          activeTriggerNames.has('perfectionGained') ||
+          nonLiteralPaymentBuffs.length > 0
+        )
+          return true;
+      } else if (effect.kind === 'stability') {
+        if (
+          activeTriggerNames.has('stabilitySpent') ||
+          activeTriggerNames.has('stabilityRestored') ||
+          nonLiteralPaymentBuffs.length > 0
+        )
+          return true;
+      } else if (effect.kind === 'pool') {
+        if (
+          activeTriggerNames.has('poolSpent') ||
+          activeTriggerNames.has('poolRestored') ||
+          nonLiteralPaymentBuffs.length > 0
+        )
+          return true;
+      } else if (
+        effect.kind === 'maxStability' ||
+        effect.kind === 'cleanseToxicity'
+      ) {
+        if (nonLiteralPaymentBuffs.length > 0) return true;
+      } else {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /** Local payment integration only: these outcomes never enter the search tree. */
 function expectedMasteryPayment(
   start: CraftingState,
@@ -4003,6 +4356,9 @@ function expectedMasteryPayment(
         ),
     )
   ) {
+    return undefined;
+  }
+  if (!canMasteryEffectsAffectPayment(start, config, entries)) {
     return undefined;
   }
   const literal = literalMasteryPayment(
@@ -4148,9 +4504,10 @@ export function applySkill(
   targetCompletion = 0,
   currentCondition?: string,
   targetPerfection = 0,
-  options: Pick<SkillGainOptions, 'successChance'> = {},
+  options: Pick<SkillGainOptions, 'successChance' | 'skipCanApplyCheck'> = {},
 ): CraftingState | null {
   if (
+    !options.skipCanApplyCheck &&
     !canApplySkill(
       state,
       skill,
@@ -4742,6 +5099,7 @@ function applySkillTransition(
         revision: number;
         qi: number;
         stability: number;
+        critRefreshed: boolean;
         variables: ScalingVariables;
       }
     | undefined;
@@ -4749,12 +5107,15 @@ function applySkillTransition(
   // D4i/SC build a fresh wp entity frame, not the technique's mastery/refine
   // frame. Refresh crit stats after earlier effects mutate buffs/internal state.
   // Other buff scaling retains the established intra-turn approximation.
-  const buildBuffActionVariables = (): ScalingVariables => {
+  const buildBuffActionVariables = (
+    needCritRefresh = true,
+  ): ScalingVariables => {
     const stability = newStability + buffStabilityDelta;
     if (
       buffActionFrame?.revision === buffRevision &&
       buffActionFrame.qi === newQi &&
-      buffActionFrame.stability === stability
+      buffActionFrame.stability === stability &&
+      (buffActionFrame.critRefreshed || !needCritRefresh)
     )
       return buffActionFrame.variables;
     const variables: ScalingVariables = {
@@ -4774,8 +5135,12 @@ function applySkillTransition(
       revision: buffRevision,
       qi: newQi,
       stability,
+      critRefreshed: needCritRefresh,
       variables,
     };
+    if (!needCritRefresh) {
+      return variables;
+    }
     buffHarmonyMods ??= getHarmonyStatModifiers(
       state.harmonyData,
       config.craftingType,
@@ -5694,7 +6059,9 @@ function applySkillTransition(
       if (!actionEffects?.length && !liveBuff.definition.effects?.length)
         continue;
       const scalingVars: ScalingVariables = {
-        ...buildBuffActionVariables(),
+        ...buildBuffActionVariables(
+          buffDefinitionMayReadCrit(liveBuff.definition),
+        ),
         roomEffectiveness: 0,
         stability: newStability + buffStabilityDelta,
         maxstability: state.initialMaxStability,
@@ -5995,6 +6362,7 @@ function applySkillTransition(
       : [...phase.barStart.history, skill.name],
   });
   appliedSurvivabilityFloors.set(next, cleanedStability.floor);
+  appliedActionSuccessChances.set(next, actionSuccessChance);
   if (cleanedStability.survivalConditioned) {
     appliedSurvivalConditionedStability.set(
       next,

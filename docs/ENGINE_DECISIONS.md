@@ -168,6 +168,18 @@ A Node CPU profile at fixed work put **93.5%** of search time in candidate build
 
 Combined fixed-work transition medians on four replays against the pre-change head `4214bd1`: forge heat runway **1.17×**, alchemical sequence **1.11×**, fairy recovery **1.32×**, overcraft endgame **1.06×**. Measured back-to-back against main `e577ae1` after rebasing, the 32-entry digest kept all 95,688 nodes and unrounded outputs and went from **1.22 to 1.33 nodes/ms** (78.4 s to 71.7 s). A score memo was not pursued: repeat scoring measured under 1%.
 
+## Transition & expression speed-ups, 7.5.0
+
+Measured 2026-12-01 against the `7.4.0` baseline on the 34-entry fixed-work digest (`86,174` nodes across 17 replay fixtures):
+
+1. Compile `evalExpression` directly without `with (scope)` or `Proxy` when no property-access dot appears, and fast-path integer rounding in `evaluateScaling`.
+2. Reuse one scratch `evalVars` object in `applyBuffStatContributions`, replace `Array.from` scans in hot buff loops, and avoid array allocation in `isDerivedHarmonyBuff`.
+3. Skip crit-stat entity re-folding in `buildBuffActionVariables` for buff ticks whose effects never read crit stats or deal bar progress.
+4. Skip `expectedMasteryPayment` when chance-gated mastery effects cannot touch payment stats, interceptors, or triggers.
+5. Skip duplicate `canApplySkill` in `buildOrderedMoveCandidates` (already filtered by `getAvailableSkills`) and short-circuit `hasFatalTechniqueFailure` when captured `actionSuccessChance === 1`.
+
+Digest comparison: **0 differing entries**, total time **81,160 ms → 63,498 ms** (**1.06 → 1.36 nodes/ms**, **1.28×** throughput). On a late-game user replay with 14 active buffs, 2,000 ms search throughput rose from **612 nodes (0.30 nodes/ms)** to **875 nodes (0.44 nodes/ms)**.
+
 ## Endgame beam width, 7.0
 
 At Balanced, `forge-heat-runway-step-2` misses its fusion contract. Three actions before the end, the adaptive beam narrows to 3, and Explosive Fusion ranks sixth by one-step score. The leaves there are finished crafts, so this is pruning, not scoring.

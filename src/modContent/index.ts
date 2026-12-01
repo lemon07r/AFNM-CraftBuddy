@@ -154,7 +154,7 @@ import {
   getKnownCraftingTechniquesFromState,
   normalizeConditionKey,
   parsePositiveGameNumber,
-  resolveDomProgressTarget,
+  resolveCraftTargetsWithDomFallback,
   resolveMaxToxicityCap,
   resolveNativeCraftingVariables,
   serializeCraftingBuffs,
@@ -1504,7 +1504,7 @@ function buildConfigFromEntity(
     minStability: 0,
     skills,
     defaultBuffMultiplier,
-    maxToxicity: maxToxicity || entityMaxToxicity,
+    maxToxicity: entityMaxToxicity > 0 ? entityMaxToxicity : maxToxicity,
     craftingType: currentCraftingType,
     isSublimeCraft,
     targetMultiplier: sublimeTargetMultiplier,
@@ -1625,10 +1625,11 @@ function updateRecommendation(
     Number((entity as any)?.stats?.critmultiplier ?? 0) || 0,
   );
 
-  // Success chance bonus is a 0-1 fraction in game data.
+  // Success chance bonus is a 0-1+ fraction in game data (excess over 1.0 feeds
+  // effects such as Nine Fates Flame IV's critchance scaling).
   const successChanceBonus = Math.max(
     0,
-    Math.min(1, Number((entity as any)?.stats?.successChanceBonus ?? 0) || 0),
+    parseGameNumber((entity as any)?.stats?.successChanceBonus, 0),
   );
 
   const extractedBuffs = extractTrackedBuffs(buffs);
@@ -2046,11 +2047,34 @@ function handleSettingsChange(newSettings: CraftBuddySettings): void {
 }
 
 function handleRecalculate(): void {
-  if (lastEntity && lastProgressState) {
-    const inventoryItems = cachedStore?.getState?.()?.inventory?.items as
+  const rootState = getCurrentRootState();
+  const crafting = rootState?.crafting;
+  const entity =
+    (crafting?.player as CraftingEntity | undefined) ?? lastEntity;
+  const progress =
+    (crafting?.progressState as ProgressState | undefined) ?? lastProgressState;
+  if (entity && progress) {
+    const inventoryItems = (rootState?.inventory?.items ??
+      cachedStore?.getState?.()?.inventory?.items) as
       | InventoryItemLike[]
       | undefined;
-    updateRecommendation(lastEntity, lastProgressState, inventoryItems);
+    const consumedPills = Number(crafting?.consumedPills ?? 0) || 0;
+    const trainingMode = crafting?.trainingMode !== undefined;
+    const recipeStats =
+      (crafting?.recipeStats as CraftingRecipeStats | undefined) ??
+      lastRecipeStats ??
+      undefined;
+    const recipe =
+      (crafting?.recipe as RecipeItem | undefined) ?? lastRecipe ?? undefined;
+    updateRecommendation(
+      entity,
+      progress,
+      inventoryItems,
+      consumedPills,
+      trainingMode,
+      recipeStats,
+      recipe,
+    );
   }
 }
 
@@ -2921,6 +2945,7 @@ function pollCraftingState(): void {
       normalizedCondition,
       rawNextConditions,
       Number((progress as any)?.harmony ?? 0) || 0,
+      entity,
     );
     const queueChanged =
       normalizedQueue.length !== nextConditions.length ||
@@ -2962,6 +2987,7 @@ function pollCraftingState(): void {
       normalizedCondition !== currentCondition ||
       queueChanged ||
       newPool !== previousPool ||
+      readDropletSignature(entity) !== readDropletSignature(lastEntity) ||
       readEntityCritStatSignature(entity) !==
         readEntityCritStatSignature(lastEntity) ||
       newToxicity !== currentToxicity ||
@@ -2994,47 +3020,35 @@ function pollCraftingState(): void {
   if (isActive && hasVisibleCraftingUi) {
     const domValues = parseCraftingValuesFromDOM();
     if (domValues) {
-      // ALWAYS update target values from DOM - these are the live values from the game UI
-      // The second number in "Stability: X/Y" is the CURRENT max stability (which decreases as skills are used)
       let targetsChanged = false;
-      const domCompletionTarget = resolveDomProgressTarget({
-        domTarget: domValues.targetCompletion,
-        cap: maxCompletionCap,
-        recipe: lastRecipe,
-        recipeStats: lastRecipeStats,
-      });
-      const domPerfectionTarget = resolveDomProgressTarget({
-        domTarget: domValues.targetPerfection,
-        cap: maxPerfectionCap,
-        recipe: lastRecipe,
-        recipeStats: lastRecipeStats,
-      });
-
-      if (
-        domCompletionTarget &&
-        domCompletionTarget > 0 &&
-        domCompletionTarget !== targetCompletion
-      ) {
-        targetCompletion = domCompletionTarget;
-        debugLog(
-          `[CraftBuddy] Updated targetCompletion from DOM: ${targetCompletion}`,
-        );
-        targetsChanged = true;
-      }
-      if (
-        domPerfectionTarget &&
-        domPerfectionTarget > 0 &&
-        domPerfectionTarget !== targetPerfection
-      ) {
-        targetPerfection = domPerfectionTarget;
-        debugLog(
-          `[CraftBuddy] Updated targetPerfection from DOM: ${targetPerfection}`,
-        );
-        targetsChanged = true;
-      }
-      // For stability, the DOM shows "current/currentMax" - the second number is the CURRENT max stability
-      // which decreases each turn (unless skill has noMaxStabilityLoss)
-      if (
+      const hasAuthoritativeTargets = !!lastRecipeStats;
+      if (!hasAuthoritativeTargets) {
+        const resolved = resolveCraftTargetsWithDomFallback({
+          hasExplicitCompletionTarget: false,
+          hasExplicitPerfectionTarget: false,
+          hasExplicitStabilityTarget: false,
+          targetCompletion,
+          targetPerfection,
+          targetStability,
+          currentMaxStability,
+          stabilityPenalty: 0,
+          domCompletionTarget: domValues.targetCompletion,
+          domPerfectionTarget: domValues.targetPerfection,
+          domStabilityTarget: domValues.targetStability,
+          maxCompletionCap,
+          maxPerfectionCap,
+          recipe: lastRecipe,
+          recipeStats: lastRecipeStats,
+        });
+        if (resolved.updated) {
+          targetCompletion = resolved.targetCompletion;
+          targetPerfection = resolved.targetPerfection;
+          targetStability = resolved.targetStability;
+          currentMaxStability = resolved.currentMaxStability;
+          targetsChanged = true;
+          cacheTargets('from-dom-polling');
+        }
+      } else if (
         domValues.targetStability &&
         domValues.targetStability > 0 &&
         domValues.targetStability !== currentMaxStability
@@ -3043,12 +3057,6 @@ function pollCraftingState(): void {
         debugLog(
           `[CraftBuddy] Updated currentMaxStability from DOM: ${currentMaxStability}`,
         );
-        targetsChanged = true;
-      }
-
-      // Cache targets if they changed (for mid-craft save recovery)
-      if (targetsChanged) {
-        cacheTargets('from-dom-polling');
       }
 
       // Update current values and re-render if values changed
@@ -4063,6 +4071,7 @@ function processCraftingState(craftingState: any): void {
   let foundTargets = false;
   let hasExplicitCompletionTarget = false;
   let hasExplicitPerfectionTarget = false;
+  let hasExplicitStabilityTarget = false;
 
   // Source 1: recipeStats (preferred) - this is the authoritative source from Redux
   // recipeStats is calculated by deriveRecipeDifficulty() when crafting starts and IS persisted in saves
@@ -4088,6 +4097,7 @@ function processCraftingState(craftingState: any): void {
     if (stabilityTarget !== undefined) {
       targetStability = stabilityTarget;
       foundTargets = true;
+      hasExplicitStabilityTarget = true;
     }
     updateProgressCapsFromRecipeStats(recipeStats as any);
     updateProgressCapsFromModApi(
@@ -4132,6 +4142,7 @@ function processCraftingState(craftingState: any): void {
       if (stabilityTarget !== undefined) {
         targetStability = stabilityTarget;
         foundTargets = true;
+        hasExplicitStabilityTarget = true;
       }
     }
     // Try recipe.difficulty (note: this is usually just a string like 'hard', not an object)
@@ -4158,6 +4169,7 @@ function processCraftingState(craftingState: any): void {
       if (stabilityTarget !== undefined) {
         targetStability = stabilityTarget;
         foundTargets = true;
+        hasExplicitStabilityTarget = true;
       }
     }
     // Try direct properties on recipe
@@ -4177,6 +4189,7 @@ function processCraftingState(craftingState: any): void {
     if (stabilityTarget !== undefined) {
       targetStability = stabilityTarget;
       foundTargets = true;
+      hasExplicitStabilityTarget = true;
     }
   }
 
@@ -4186,8 +4199,13 @@ function processCraftingState(craftingState: any): void {
     hasExplicitCompletionTarget,
     hasExplicitPerfectionTarget,
   });
-  if (capFallbacks.completion || capFallbacks.perfection) {
+  if (capFallbacks.completion) {
     foundTargets = true;
+    hasExplicitCompletionTarget = true;
+  }
+  if (capFallbacks.perfection) {
+    foundTargets = true;
+    hasExplicitPerfectionTarget = true;
   }
 
   // Source 3: localStorage cache (for mid-craft save loads)
@@ -4200,76 +4218,45 @@ function processCraftingState(craftingState: any): void {
     }
   }
 
-  // Source 4: ALWAYS parse targets from DOM - this is the source of truth for what the game displays
-  // The DOM shows the actual current values, which is especially important for mid-craft save loads
-  // where recipeStats is undefined and other sources may not have the correct values
-  const domValues = parseCraftingValuesFromDOM();
-  if (domValues) {
-    let domUpdated = false;
-    const domCompletionTarget = resolveDomProgressTarget({
-      domTarget: domValues.targetCompletion,
-      cap: maxCompletionCap,
-      recipe,
-      recipeStats: recipeStats as CraftingRecipeStats | undefined,
-    });
-    const domPerfectionTarget = resolveDomProgressTarget({
-      domTarget: domValues.targetPerfection,
-      cap: maxPerfectionCap,
-      recipe,
-      recipeStats: recipeStats as CraftingRecipeStats | undefined,
-    });
-
-    // Update targets from DOM if they differ from current values
-    // DOM values are authoritative since they show what the game is actually displaying
-    if (
-      domCompletionTarget &&
-      domCompletionTarget > 0 &&
-      domCompletionTarget !== targetCompletion
-    ) {
-      debugLog(
-        `[CraftBuddy] DOM targetCompletion: ${domCompletionTarget} (was ${targetCompletion})`,
-      );
-      targetCompletion = domCompletionTarget;
-      domUpdated = true;
-    }
-    if (
-      domPerfectionTarget &&
-      domPerfectionTarget > 0 &&
-      domPerfectionTarget !== targetPerfection
-    ) {
-      debugLog(
-        `[CraftBuddy] DOM targetPerfection: ${domPerfectionTarget} (was ${targetPerfection})`,
-      );
-      targetPerfection = domPerfectionTarget;
-      domUpdated = true;
-    }
-    // For stability, the DOM shows current/currentMax - update currentMaxStability
-    if (
-      domValues.targetStability &&
-      domValues.targetStability > 0 &&
-      domValues.targetStability !== currentMaxStability
-    ) {
-      debugLog(
-        `[CraftBuddy] DOM currentMaxStability: ${domValues.targetStability} (was ${currentMaxStability})`,
-      );
-      currentMaxStability = domValues.targetStability;
-      // Also update targetStability if it's still at default or lower than DOM value
-      if (
-        targetStability === 60 ||
-        targetStability < domValues.targetStability
-      ) {
-        targetStability = domValues.targetStability;
+  // Source 4: DOM fallback ONLY for targets that were not provided by Redux.
+  // The game HUD denominator switches to `nextThreshold` after crossing band 1,
+  // so overwriting authoritative `recipeStats` targets from DOM would reset
+  // band counts to 0 after band 1.
+  if (
+    !hasExplicitCompletionTarget ||
+    !hasExplicitPerfectionTarget ||
+    !hasExplicitStabilityTarget
+  ) {
+    const domValues = parseCraftingValuesFromDOM();
+    if (domValues) {
+      const resolved = resolveCraftTargetsWithDomFallback({
+        hasExplicitCompletionTarget,
+        hasExplicitPerfectionTarget,
+        hasExplicitStabilityTarget,
+        targetCompletion,
+        targetPerfection,
+        targetStability,
+        currentMaxStability,
+        stabilityPenalty: parseGameNumber(progress.stabilityPenalty, 0),
+        domCompletionTarget: domValues.targetCompletion,
+        domPerfectionTarget: domValues.targetPerfection,
+        domStabilityTarget: domValues.targetStability,
+        maxCompletionCap,
+        maxPerfectionCap,
+        recipe,
+        recipeStats: recipeStats as CraftingRecipeStats | undefined,
+      });
+      if (resolved.updated) {
+        targetCompletion = resolved.targetCompletion;
+        targetPerfection = resolved.targetPerfection;
+        targetStability = resolved.targetStability;
+        currentMaxStability = resolved.currentMaxStability;
+        foundTargets = true;
+        debugLog(
+          `[CraftBuddy] Missing targets filled from DOM: completion=${targetCompletion}, perfection=${targetPerfection}, stability=${targetStability}, maxStability=${currentMaxStability}`,
+        );
+        cacheTargets('from-dom-processCraftingState');
       }
-      domUpdated = true;
-    }
-
-    if (domUpdated) {
-      foundTargets = true;
-      debugLog(
-        `[CraftBuddy] Targets updated from DOM: completion=${targetCompletion}, perfection=${targetPerfection}, stability=${targetStability}, maxStability=${currentMaxStability}`,
-      );
-      // Cache these for future use
-      cacheTargets('from-dom-processCraftingState');
     }
   }
 
@@ -4296,6 +4283,7 @@ function processCraftingState(craftingState: any): void {
     normalizedCondition,
     rawNextConditions,
     Number((progress as any)?.harmony ?? 0) || 0,
+    entity,
   );
   const queueChanged =
     normalizedQueue.length !== nextConditions.length ||
