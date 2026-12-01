@@ -5,7 +5,11 @@ const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
 const { ROOT, listMarkdownFiles, descriptionBody } = require('./utils');
 const { normalizeTarget, findBrokenLinks } = require('./check-links');
-const { consistencyErrors } = require('./check-consistency');
+const {
+  consistencyErrors,
+  skillErrors,
+  checkRepository,
+} = require('./check-consistency');
 
 test('tracked Markdown enumeration includes local skills, not dependency trees', () => {
   const files = listMarkdownFiles();
@@ -22,9 +26,9 @@ test('inline local links resolve relative to the document; code paths to the rep
   assert.deepEqual(
     findBrokenLinks(
       file,
-      '[design](OPTIMIZER_DESIGN.md#search) [root](/README.md "readme") ' +
+      '[design](OPTIMIZER_DESIGN.md#search-and-ordering) [root](/README.md "readme") ' +
         '`src/settings/index.ts:181-189,230-240` ' +
-        '`scripts/docs/check-links.js` `src/__tests__/fixtures/transition_corpus.json` ' +
+        '`scripts/docs/check-links.js` `src/optimizer/outcome.ts` ' +
         '`.agents/skills/craftbuddy-optimizer/SKILL.md`',
     ),
     [],
@@ -121,6 +125,82 @@ test('Workshop limit is inclusive and applies only to the body', () => {
   assert.match(
     consistencyErrors('6.9.0', '## 6.9.0', 'x'.repeat(8001))[0],
     /8001 characters; maximum is 8000/,
+  );
+});
+
+test('Workshop BBCode rejects stray Markdown backticks', () => {
+  assert.deepEqual(consistencyErrors('7.5.0', '## 7.5.0', '[b]Pill[/b]'), []);
+  assert.match(
+    consistencyErrors('7.5.0', '## 7.5.0', '[b]`Pill`[/b]')[0],
+    /WORKSHOP_DESCRIPTION\.md:.*not backticks/,
+  );
+});
+
+test('skill frontmatter requires a matching directory name and nonempty description', () => {
+  const file = '.agents/skills/example/SKILL.md';
+  const header = (fields) => `---\n${fields}\n---\n`;
+  assert.deepEqual(
+    skillErrors(file, header('name: example\ndescription: >\n  Task help.')),
+    [],
+  );
+  assert.match(
+    skillErrors(file, '# Example\nname: example')[0],
+    /missing skill frontmatter/,
+  );
+  for (const fields of [
+    'description: Help.',
+    'name: other\ndescription: Help.',
+  ]) {
+    assert.match(skillErrors(file, header(fields))[0], /name must be example/);
+  }
+  for (const fields of [
+    'name: example',
+    'name: example\ndescription: ""',
+    'name: example\ndescription: >',
+  ]) {
+    assert.match(
+      skillErrors(file, header(fields))[0],
+      /must have a description/,
+    );
+  }
+});
+
+test('repository check rejects unknown Bun scripts in each required document scope', (t) => {
+  const scratchRoot = path.join(ROOT, 'tmp');
+  fs.mkdirSync(scratchRoot, { recursive: true });
+  const scratch = fs.mkdtempSync(path.join(scratchRoot, 'docs-scripts-test-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const write = (file, content) => {
+    const dest = path.join(scratch, file);
+    fs.mkdirSync(path.dirname(dest), { recursive: true });
+    fs.writeFileSync(dest, content);
+  };
+  write(
+    'package.json',
+    JSON.stringify({
+      version: '7.5.0',
+      scripts: { 'docs:check': 'node check.js' },
+    }),
+  );
+  write('CHANGELOG.md', '## 7.5.0\n');
+  write('docs/WORKSHOP_DESCRIPTION.md', '[b]Body[/b]');
+  write('AGENTS.md', '`bun run docs:check`');
+  write('README.md', '```sh\nbun run missing-readme\n```');
+  write('docs/DEVELOPMENT.md', 'Try bun run "missing:doc".');
+  write(
+    '.agents/skills/example/SKILL.md',
+    "---\nname: example\ndescription: Example.\n---\n`bun run 'missing-skill' -- --flag`\n",
+  );
+  assert.deepEqual(checkRepository(scratch), [
+    '.agents/skills/example/SKILL.md: bun run missing-skill is not a package.json script.',
+    'README.md: bun run missing-readme is not a package.json script.',
+    'docs/DEVELOPMENT.md: bun run missing:doc is not a package.json script.',
+  ]);
+  write('AGENTS.md', 'Run bun run toString.');
+  assert(
+    checkRepository(scratch).some((error) =>
+      error.startsWith('AGENTS.md: bun run toString'),
+    ),
   );
 });
 

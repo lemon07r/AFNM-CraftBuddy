@@ -3,51 +3,34 @@
 
 CraftBuddy reads your live craft, simulates possible continuations, and recommends the next action — and [i]why[/i].
 
-[b]CraftBuddy 7.5.0 — for game version 0.7.23.[/b]
+[b]CraftBuddy 7.6.0 — for game version 0.7.23.[/b]
 
 [hr][/hr]
 
 [h1]What's New in v7[/h1]
-Latest in 7.5.0 (for game version 0.7.23):
+Latest in 7.6.0 (for game version 0.7.23):
 
 [list]
-[*] [b]AFNM 0.7.23 support[/b] — updated for 0.7.23-c7ce6be and ModAPI 0.7.23, including stat-fold alignment for `Nine Fates Flame (IV)` and `Singularity Dantian`.
-[*] [b]Bands & stability target fix[/b] — fixed band counts dropping back to 0 after filling band 1 (due to the HUD switching to the band-2 threshold) and fixed stability target double-decay.
-[*] [b]Faster search[/b] — ~28% higher search throughput on complex late-game crafts via faster expression evaluation and reduced per-node overhead.
+[*] [b]Closer to the game[/b] — multiplicative masteries, buff-count conditions, buff-type variables, pill buffs and toxicity, Turbid Qi and action gates now follow the 0.7.23 rules.
+[*] [b]Wait is always considered[/b] — with its masteries, as on the game's action bar.
+[*] [b]Deeper search[/b] — forecast conditions past the search horizon no longer split the search, so the same budget looks further ahead.
+[*] [b]More reliable background search[/b] — cancelling or replacing a search is handled between passes, and stale replies are ignored.
 [/list]
 
-Also in v7: top-bar Auto/Stop toggle, multi-flame & reagent realm gating (0.7.22), movable and resizable overlay, Inter typography with 90–135% Text size scaling, dark companion panel and settings redesign, 0.7.21 support, Lanternheart Flame simulation, Forge heat and harmony accuracy fixes, smarter risk handling, exact crit and overcrit simulation, companion simulation, keyboard and screen-reader friendly settings, more accurate Qi and stability, and "Craft failed" results.
-
-[hr][/hr]
-
-[h1]Features[/h1]
-[list]
-[*] Real-time recommendation for your next crafting action
-[*] Expected completion, perfection and stability gain preview
-[*] Effective qi and stability cost preview, including follow-up actions
-[*] Ranked alternative actions with comparative reasoning
-[*] Lookahead search with presets and manual performance controls
-[*] Condition forecast awareness, plus probabilistic branching beyond the forecast queue
-[*] Projected outcome tier, per-bar band progress, and the bar blocking your next tier
-[*] Harmony-aware simulation for all nine harmonies
-[*] Buff, mastery, Soulflame and toxicity-aware simulation
-[*] Coexists with the game's crafting auto-use loadout
-[*] Large-number-safe parsing and formatting for late-game values
-[*] One-key snapshot export for bug reports and optimizer debugging
-[/list]
+CraftBuddy models buffs, mastery, toxicity and all nine harmonies. It reads the condition forecast and considers probabilities beyond it.
 
 [hr][/hr]
 
 [h1]How to Use[/h1]
 Open any crafting activity and CraftBuddy appears automatically. The panel shows:
 [list]
-[*] [b]Recommended action[/b] — the best technique to use next
-[*] [b]Expected gains[/b] — completion, perfection and stability you can expect
+[*] [b]Recommended action[/b] — the highest-ranked action found within the search budget
+[*] [b]Gains and costs[/b] — progress, Qi and stability previews; hidden rolls are estimates
 [*] [b]Outcome[/b] — the tier you are on track for, each bar's band count, and which bar is blocking the next tier
 [*] [b]Reasoning[/b] — why this action was chosen, including when it is setting up a gated technique
-[*] [b]Alternatives[/b] — other viable actions, ranked
+[*] [b]Plan and alternatives[/b] — expand to see follow-up actions and ranked choices
 [/list]
-CraftBuddy tells you when the craft will auto-finish; there is no manual finish button.
+Use [b]Auto/Stop[/b] to let CraftBuddy play. Settings control whether it pauses before a craft-ending action or can use quick-access items. The game's active auto-use loadout handles covered items. The craft resolves automatically when stability runs out or both bars reach their caps; there is no manual Finish button.
 
 [h2]Keyboard Shortcuts[/h2]
 [list]
@@ -59,13 +42,13 @@ CraftBuddy tells you when the craft will auto-finish; there is no manual finish 
 [hr][/hr]
 
 [h1]Settings & Configuration[/h1]
-Open settings from the gear icon on the CraftBuddy panel, or from CraftBuddy's entry in the game's mod options screen. Both edit the same settings.
+Open settings from the panel gear or the game's mod options. Drag the header to move the panel, resize from the bottom-left grip, or double-click the header to reset it.
 
 [h2]Search Presets[/h2]
 Pick a preset to adjust all four search parameters together.
 [list]
-[*] [b]Instant[/b] — lowest search budget, minimal lookahead (1-second time budget)
-[*] [b]Fast[/b] — quick results, good for simple crafts
+[*] [b]Instant[/b] — lowest search budget
+[*] [b]Fast[/b] — default for quick recommendations
 [*] [b]Balanced[/b] — more search time than Fast, for harder crafts
 [*] [b]High accuracy[/b] — deeper search for complex or high-value crafts
 [*] [b]Max[/b] — maximum depth, may take several seconds per recommendation
@@ -87,24 +70,17 @@ Both use bands ("stars") and default to [b]Auto[/b], following your target outco
 [*] [b]Perfection band goal[/b] — aim for extra perfection bands, bounded by the recipe cap, without lowering the tier requirement.
 [*] [b]Completion band ceiling[/b] — stop rewarding completion past your chosen band, never below what the target tier needs.
 [/list]
-[b]Why bars "stop" around 200%:[/b] band widths grow by 1.3x each, so the bands land at roughly 100% / 230% / 399% / 619% / 904% of the recipe target. Sublime needs two bands on both bars — about 230% — and once that is banked the craft has met its gate. If you want to push further, that is what these two targets are for.
+[b]Aim for extra bands[/b] rewards progress beyond the secured tier. Sublime needs two bands on both bars, about 230% of the recipe target, because band widths grow by 1.3x.
 
 [h2]Display Options[/h2]
-Show or hide the panel, use compact spacing and choose whether to show upcoming conditions, planned steps and the planned end state. [b]Other actions to list[/b] sets the alternatives limit from 0 to 5 (default 1). The plan, other actions and automatic crafting are collapsible sections on the panel; saved planned-step limits are respected.
+Adjust text size and spacing, choose which forecast and plan details appear, and set how many alternatives the panel lists.
 
 [hr][/hr]
 
 [h1]Snapshots — Help Improve CraftBuddy[/h1]
 Press [b]Ctrl+Shift+Y[/b] during a craft to export its state, techniques and reasoning for a replayable bug report.
 
-[b]Please send a snapshot when:[/b]
-[list]
-[*] CraftBuddy gives a bad or suspicious recommendation
-[*] You believe a different action should have been suggested
-[*] A gain or cost preview looks wrong
-[*] Anything behaves unexpectedly
-[/list]
-A snapshot is by far the most useful thing you can attach to a report. File issues on [url=https://github.com/lemon07r/AFNM-CraftBuddy/issues]GitHub[/url].
+Attach it to a [url=https://github.com/lemon07r/AFNM-CraftBuddy/issues]GitHub issue[/url] and say what you expected to happen.
 
 [hr][/hr]
 

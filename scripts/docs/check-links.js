@@ -5,14 +5,18 @@ const { ROOT, listMarkdownFiles, rel } = require('./utils');
 
 const LINK_RE = /\[[^\]]*\]\((<[^>]+>|[^)]+)\)/g;
 const CODE_RE = /(?<!`)`([^`\r\n]+)`(?!`)/g;
-const REPO_PATH_RE = /^(?:docs|src|scripts|crates|\.agents)\//;
+const REPO_PATH_RE = /^(?:docs|src|scripts|\.agents)\//;
 
 function normalizeTarget(raw) {
   let target = raw.trim().replace(/\s+["'][^"']*["']$/, '');
   if (target.startsWith('<') && target.endsWith('>')) {
     target = target.slice(1, -1);
   }
-  if (!target || target.startsWith('#') || /^[a-z][a-z\d+.-]*:(?!\d)/i.test(target)) {
+  if (
+    !target ||
+    target.startsWith('#') ||
+    /^[a-z][a-z\d+.-]*:(?!\d)/i.test(target)
+  ) {
     return null;
   }
   target = target.split('#')[0];

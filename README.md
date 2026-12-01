@@ -16,11 +16,9 @@ Subscribe on the [Steam Workshop](https://steamcommunity.com/sharedfiles/filedet
 
 ## During a craft
 
-The panel shows the next action with its gains and costs, the outcome it is working towards and upcoming conditions. The plan, other actions and automatic crafting sit in sections you can expand. It follows conditions, buffs, mastery, toxicity and all nine harmonies, and coexists with the game's native auto-use loadout rather than spending the same pill twice.
+The panel shows the next action's gains and costs, upcoming conditions, the target tier and the bar holding the next tier back. Expand the plan or ranked alternatives for more detail. Search accounts for buffs, masteries, toxicity and all nine harmonies; random and triggered gains are shown as expectations, not guaranteed rolls.
 
-When random effects change the expected gains, a second compact line shows their expected value beneath the immediate gains. Actions whose gains come entirely from triggered effects show those expected gains as the main line, rather than suggesting they only prepare another turn.
-
-Outcome rows show the tier you are aiming for, each bar's bands and the bar holding the next tier back. Older results without an outcome projection show the available current completion and perfection against their recipe targets instead. There is no manual Finish button: crafts resolve when stability runs out or both bars reach their actual caps.
+Use **Auto/Stop** to let CraftBuddy play. Choose whether to pause before a craft-ending technique, allow it, or also use quick-access items. When the game's native auto-use loadout is active, it handles covered items. There is no manual Finish button: crafts resolve when stability runs out or both bars reach their actual caps.
 
 ![CraftBuddy panel](pictures/gui.png)
 
@@ -32,19 +30,13 @@ Outcome rows show the tier you are aiming for, each bar's bands and the bar hold
 
 ## Settings
 
-Open settings from the panel's gear icon or from CraftBuddy's entry in the game's mod options screen; both edit the same settings.
+Open settings from the panel's gear icon or the game's mod options. Drag the header to move the panel, use the bottom-left grip to resize, or double-click the header to reset the layout.
 
 ![CraftBuddy settings](pictures/settings.png)
 
-- **Fast** is the default preset. **Instant** uses the lowest budget; Balanced, High accuracy and Max spend more search effort. “Instant” is not a zero-latency guarantee.
-- Presets set all four **Advanced search** sliders (turns to look ahead, time per turn, states to explore, branches to keep) together. Raising one slider alone can waste work or reduce search quality; manual changes apply when you release the slider.
-- **Prefer perfection or completion** biases the search without changing tier requirements.
-- **Aim for extra bands** rewards progress beyond the secured tier. **Perfection band goal** asks for more perfection; **Completion band ceiling** stops rewarding completion beyond the chosen band, never below the tier requirement. Zero means Auto.
-- Band widths grow by 1.3×: two bands are about 230% of the recipe target, not 200%. Sublime requires two bands on each bar.
-- Recommendations use the established TypeScript search. Display options and background workers are also available.
-- **Display** can hide planned steps or the planned end state independently, and **Other actions to list** sets how many alternatives appear (0–5, default 1). Saved planned-step limits are still respected.
-
-Search stops at its time or node limit. Equal millisecond settings can reach different frontiers on different machines; reproducible comparisons use fixed node budgets with a nonbinding clock, not a promise that a preset always picks the same action.
+- **Fast** is the default. Presets set lookahead, time, node and branch budgets together. Instant uses the lowest budget; actual latency and reached depth vary. Background search is available.
+- **Prefer perfection or completion** biases search without changing tier gates. **Aim for extra bands** rewards progress after the tier is secured; set a **Perfection band goal** or **Completion band ceiling** to adjust that ambition. Sublime needs two bands per bar, about 230% of the recipe target.
+- **Appearance** controls text size and spacing. **Panel content** controls forecast and plan visibility and how many alternatives appear.
 
 ## Reporting a problem
 
@@ -54,15 +46,7 @@ Previews use expected values, not predictions of hidden rolls. The panel is Engl
 
 ## Development
 
-Prerequisites: Bun; Python 3 for the optional UI harness. No Rust toolchain is needed.
-
-```bash
-bun install
-bun run typecheck
-bun run build
-```
-
-[Development guide](docs/DEVELOPMENT.md): module map, tests, runtime integration and validation. [Optimizer design](docs/OPTIMIZER_DESIGN.md) explains recommendation behavior. Agents can start with `AGENTS.md` and load only the relevant local skill.
+[Development guide](docs/DEVELOPMENT.md): Bun setup, tests and runtime integration. [Optimizer design](docs/OPTIMIZER_DESIGN.md) explains recommendation behavior. Agents start with [AGENTS.md](AGENTS.md).
 
 ## Other mods
 
