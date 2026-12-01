@@ -1,5 +1,18 @@
 # Changelog
 
+## 7.6.0 — AFNM 0.7.23
+
+- Match more 0.7.23 crafting rules: control and intensity masteries now multiply per entry; buff effects and triggers read a fresh pre-mastery frame per buff or listener, so buff-count conditions see what the game sees; buff variables use the game's flagged names, buff-type totals and recipe-condition flags; pills create `Pill`-type buffs; Turbid Qi is created on its first stack; `setState` keeps fractional values; missing scaling stats default to 1.
+- Model more action gates: first-action-only techniques, minimum stability, max-stack disabling, buff costs and droplets. Blocked techniques now list these reasons.
+- Pill toxicity follows the game: resistance (capped at 90%) and +30% per realm above yours. Inventory counts sum across slots.
+- Wait is always available to the optimizer, with its masteries, as in the game's action bar. Upgrade masteries are never applied twice.
+- Search no longer branches on forecast conditions beyond the remaining horizon, reaching deeper passes for the same work (identical results when not budget-limited). Items that don't use a turn no longer cost a search turn.
+- Background search can be cancelled between depth passes, and late replies from a superseded search can no longer resolve or block a newer one.
+- Fix ordinary crafts being scored as training crafts when picked up by polling, and an endless recalculation loop while a crafting companion is active.
+- A search result now stays tied to the settings it was started with, so changing settings mid-search still stops auto mode.
+- Resistance is no longer counted twice; later buffs in the same turn see bar changes made by earlier buffs; expressions like `-x^2` evaluate as in the game.
+- Planned rotations no longer spend a turn on free items, and dead-end positions no longer consume search budget.
+
 ## 7.5.0 — AFNM 0.7.23
 
 - Retarget to `0.7.23-c7ce6be` and upgrade `afnm-types` to `0.7.23`; `Converging Jade Cauldron`, `Qither Flood`, and `Formless Way`'s updated description are read live from the game.
