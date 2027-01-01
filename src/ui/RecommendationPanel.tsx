@@ -11,10 +11,12 @@ import {
 import type {
   CraftingConditionType,
   HarmonyType,
+  PlayRuleNotice,
   SearchResult,
   SkillRecommendation,
 } from '../optimizer';
 import type { AutoCraftPolicy, CraftBuddySettings } from '../settings';
+import type { PlayRuleCatalog } from '../settings/playRules';
 import type { AutoCraftUiState } from '../settings/autoCraft';
 import {
   buildAutoUseNotice,
@@ -89,6 +91,7 @@ interface RecommendationPanelProps {
   onSearchSettingsChange?: (settings: CraftBuddySettings) => void;
   isCalculating?: boolean;
   settingsStale?: boolean;
+  playRuleCatalog?: PlayRuleCatalog;
   onRecalculate?: () => void;
   onRecommendationAction?: (recommendation: SkillRecommendation) => void;
   autoMode?: AutoCraftUiState;
@@ -98,6 +101,21 @@ interface RecommendationPanelProps {
   version?: string;
   /** Drag/resize hooks from the overlay layout controller. */
   layoutHandlers?: OverlayLayoutHandlers;
+}
+
+function describeRuleNotice(
+  kind: PlayRuleNotice['kind'],
+  labels: readonly string[],
+): string {
+  const names = labels.join(', ');
+  switch (kind) {
+    case 'blocked':
+      return `Your skill rules leave no useful move. Playable without them: ${names}.`;
+    case 'upkeepUnavailable':
+      return `${names} cannot be kept active this turn. No allowed skill can hold it.`;
+    case 'upkeepLapsing':
+      return `${names} is not active after this turn because the plan protects the craft's result first.`;
+  }
 }
 
 /** One reading order and one feature set, regardless of density or automation. */
@@ -115,6 +133,7 @@ export const RecommendationPanel = memo(function RecommendationPanel({
   onSearchSettingsChange,
   isCalculating = false,
   settingsStale = false,
+  playRuleCatalog,
   onRecalculate,
   onRecommendationAction,
   autoMode,
@@ -331,6 +350,7 @@ export const RecommendationPanel = memo(function RecommendationPanel({
         onSearchSettingsChange={onSearchSettingsChange}
         version={version}
         safetyControl={stop}
+        playRuleCatalog={playRuleCatalog}
       />
     </Box>
   );
@@ -443,6 +463,22 @@ export const RecommendationPanel = memo(function RecommendationPanel({
           </Box>
         )}
       </Box>
+
+      {!loading &&
+        result?.ruleNotices?.map(({ kind, labels }) => (
+          <Typography
+            key={kind}
+            variant="body2"
+            sx={{
+              ...noticeSx(tokens.semantic.warning),
+              display: 'block',
+              color: tokens.semantic.warning,
+              mt: 1.5,
+            }}
+          >
+            {describeRuleNotice(kind, labels)}
+          </Typography>
+        ))}
 
       {!loading && (
         <CurrentOutcome

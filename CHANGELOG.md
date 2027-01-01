@@ -1,5 +1,16 @@
 # Changelog
 
+## 7.7.0 — AFNM 0.7.27
+
+- Play the leading moves out to the end of the craft, as far as the search time allows, before choosing one. CraftBuddy used to guess what leftover Qi and Stability were worth, so it could recast a buff with Qi it needed later, or end a long craft with Qi unspent. On generated crafts small enough to solve exactly, it now misses the best guaranteed tier far less often.
+- Keep the plan between turns until a better one turns up.
+- Add skill rules, saved for every craft: **Never** use a skill, use it as an **Opener only**, or **Keep active** a buff. Auto mode pauses and says why when your rules leave nothing to play.
+- Shorter presets: Instant 0.3 s, Fast 0.7 s, Balanced 1.5 s, High accuracy 3.5 s and Max 8 s (were 1, 2, 4.5, 8 and 10 s). Saved presets move over on their own; custom budgets are kept, except that States to explore now stops at 200,000.
+- Match AFNM 0.7.27: excess crit chance and overcrit convert at the game's new, lower rates; effects that cannot crit no longer do (`Converging Jade Cauldron`); Eccentric Decree judges its focus once per action.
+- Fix tournament crafts, where CraftBuddy stopped valuing Perfection after two bands. The panel shows the cap as ∞.
+- Auto mode now counts the techniques it plays in the game's own action statistics.
+- Retarget to `0.7.27-4a77660` and upgrade `afnm-types` to `0.7.27`.
+
 ## 7.6.0 — AFNM 0.7.23
 
 - Match more 0.7.23 crafting rules: control and intensity masteries now multiply per entry; buff effects and triggers read a fresh pre-mastery frame per buff or listener, so buff-count conditions see what the game sees; buff variables use the game's flagged names, buff-type totals and recipe-condition flags; pills create `Pill`-type buffs; Turbid Qi is created on its first stack; `setState` keeps fractional values; missing scaling stats default to 1.

@@ -20,6 +20,7 @@ const DEFAULT_SEARCH_CONFIG: SearchConfig = {
   overcraftAmbition: true,
   perfectionBandGoal: 0,
   completionBandCeiling: 0,
+  finishProbeRoots: 6,
 };
 
 /**

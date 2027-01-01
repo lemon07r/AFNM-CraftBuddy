@@ -341,6 +341,14 @@ function buildFixtureResult(state: string): HarnessResult {
 }
 
 const harnessParams = new URLSearchParams(window.location.search);
+const PLAY_RULE_CATALOG = {
+  skills: [
+    { key: 'stoke_and_fuse', label: 'Stoke and Fuse', grantsBuff: true },
+    { key: 'explosive_fusion', label: 'Explosive Fusion', grantsBuff: false },
+  ],
+  buffs: [{ key: 'banked_heat', label: 'Banked Heat' }],
+};
+
 const harnessState = harnessParams.get('state') || 'default';
 const harnessCompactMode = harnessParams.get('compact');
 const harnessScene = harnessParams.get('scene') || 'default';
@@ -787,6 +795,7 @@ function Harness() {
         }))
       }
       version={version}
+      playRuleCatalog={PLAY_RULE_CATALOG}
     />
   );
 
@@ -798,7 +807,11 @@ function Harness() {
     return (
       <CraftBuddyThemeProvider>
         <div style={{ padding: 24, maxWidth: 560, background: '#2a2520' }}>
-          <SettingsBody onSettingsChange={setSettings} version={version} />
+          <SettingsBody
+            onSettingsChange={setSettings}
+            version={version}
+            playRuleCatalog={PLAY_RULE_CATALOG}
+          />
         </div>
       </CraftBuddyThemeProvider>
     );

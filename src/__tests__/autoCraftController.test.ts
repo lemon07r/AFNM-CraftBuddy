@@ -282,6 +282,29 @@ describe('autoCraftController', () => {
     expect(executed[0].kind).toBe('item');
   });
 
+  it("pauses without acting while the player's own rules block every useful move", () => {
+    const controller = createHarness('techniquesOnly');
+
+    controller.arm();
+    controller.sync(
+      buildSnapshot({
+        result: {
+          status: 'blocked',
+          recommendation: null,
+          alternativeSkills: [],
+          isTerminal: true,
+          targetsMet: false,
+          ruleNotices: [{ kind: 'blocked', labels: ['Stoke and Fuse'] }],
+        } as any,
+      }),
+    );
+    jest.advanceTimersByTime(1000);
+
+    expect(executed).toHaveLength(0);
+    expect(controller.getUiState().armed).toBe(true);
+    expect(controller.getUiState().statusDetail).toContain('Stoke and Fuse');
+  });
+
   it('stops with an explanation when no legal actions remain', () => {
     const controller = createHarness('techniquesOnly');
 

@@ -1,6 +1,6 @@
 # Mechanics parity
 
-Current model for AFNM **0.7.23**. [Runtime evidence](RUNTIME_EVIDENCE.md#current-state) is authoritative; this page separates model contracts from approximations.
+Current model for AFNM **0.7.27**. [Runtime evidence](RUNTIME_EVIDENCE.md#current-state) is authoritative; this page separates model contracts from approximations.
 
 ## Execution contract
 
@@ -16,7 +16,7 @@ Current model for AFNM **0.7.23**. [Runtime evidence](RUNTIME_EVIDENCE.md#curren
 - **Variables:** positive stacks expose raw and flagged names, totals by flagged buff type and `unique_<type>` counts. `flag()` replaces non-word characters with `_`, preserving case. `step` and `harmony` are always present in effect frames, alongside applicable condition (`Condition__Harmonious`), harmony (`Harmony__Forge_Works`) and recipe-condition (`Recipe_Condition__<flagged>`) flags. Buff stat equations use the stat fold, not the effect scope.
 - **Scaling:** missing stats default to 1; empty expressions read as zero; expressions include `!`, `**`/`^`, `sqrt` and `sign`. Buff `setState` is unfloored; keep nested multipliers, item and room scaling, and internal-state writes. `isItem` scales by `1 + itemEffectiveness / 100` (neutral is 0).
 - **Buffs:** `stackGained.<name>` reports requested floored gain and `stackLost.<name>` reports bounded removal. Negative technique/item create is not consumption. Nonpositive held buffs still tick/fold but do not inject counts or listen for triggers. `modifyBuffGroup` matches exact name or type; highest/lowest use stable ties. Track buff definitions and internal state through extraction, caches, replay and worker transport.
-- **Crit/interception:** positive bars, including buff/item bars, can crit before the boost. Search computes crit/overcrit expectation; the native helper rolls RNG. Refinement bonus is technique-effect only; cycles advance at the first positive application with a new action ID. Interceptor scopes distinguish technique/mastery effects (Su) from resource applications (Han); first match per held positive buff, floor each multiplication and guard re-entry. Buff triggers use numeric payloads and a per-trigger/owner re-entry guard.
+- **Crit/interception:** positive bars, including buff/item bars, can crit before the boost. Search computes crit/overcrit expectation; the native helper rolls RNG. Excess crit chance converts at the ratio probed from the game, falling back to 1.5 points of multiplier per excess point (2.5 for overcrit). Completion effects with `canCrit: false` never crit. Refinement bonus is technique-effect only; cycles advance at the first positive application with a new action ID. Interceptor scopes distinguish technique/mastery effects (Su) from resource applications (Han); first match per held positive buff, floor each multiplication and guard re-entry. Buff triggers use numeric payloads and a per-trigger/owner re-entry guard.
 - **Items:** only pill-created buffs get `buffType: 'Pill'`. Positive base pill toxicity becomes `max(1, floor(base * (1 - min(resistance, 90)/100) * (1 + 0.3 * max(0, itemRealm - entityRealm))))`, using realm indices. Inventory sums matching stacks across slots; reagents obey `maximumRecipeRealm`.
 - **Conditions:** positive discordance overrides the forecast queue. After the non-neutral draw, extremes have probability `0.18 / discordance`; the mild positive share is `0.5 + 0.25 * harmony / 100`. Search uses an analytical distribution, not the game's random provider.
 
@@ -36,7 +36,7 @@ Harmony is selected by the player unless the recipe overrides it. Preserve all n
 | Spiritual Resonance | Mismatch costs 9 harmony and 3 stability, except pending switch. |
 | Formless Way | Harmony stays fixed at 33. |
 | Enhancing Echo | Attunement affects Qi and stability costs. |
-| Eccentric Decree | Ordered bar changes can flip focus mid-turn. Seeds from current bars. Focused gain adds 5 harmony; stray gain costs 15 harmony and 15 Qi. Focus adds half of the relevant base stat. |
+| Eccentric Decree | Focus is judged once per action, against the bars as they were when it started ([§24](RUNTIME_EVIDENCE.md#24-afnm-0727-changes)). Focused gain adds 5 harmony; stray gain costs 15 harmony and 15 Qi. Focus adds half of the relevant base stat. |
 | Captivating Cadence | Alternating types build the chain; repeating clears it and costs harmony and max stability. |
 | Returning Cycle | Fixed starting charge size, reported payment even on failure, drain before Stabilize release. New Returned Precision stacks do not tick or improve the release action. See [Cycle evidence](RUNTIME_EVIDENCE.md#175-returning-cycle). |
 
@@ -46,6 +46,6 @@ Harmony is selected by the player unless the recipe overrides it. Preserve all n
 - **Han is certainty-only.** Uncertain losses stay charged and do not spend uses. Saving a use can overestimate later survival, so this is not a conservative bound. Optional interceptor side effects also require certainty.
 - **Payment listeners.** The ordered companion path dispatches payment listeners before effects; outside it the simulator can defer them. The game dispatches synchronously at payment ([§19](RUNTIME_EVIDENCE.md#19-resources-conditions-and-stack-events)).
 - **Buff frames and effects.** A listener gets current resources and buff aliases, but not a complete live refold of all non-crit stats. Some game expression coercions, unknown effects, technique-level listeners and multi-target random `modifyBuffGroup` are not modelled.
-- **Decree.** The ordered fold distributes expected gains across events. It cannot reproduce discrete rolls or rescale later effects of the same technique after a focus flip.
+- **Decree.** Focus is judged on expected gains. It cannot reproduce discrete rolls.
 - **Forecast and integration.** Future custom discordance changes are not projected (root snapshot). HUD/cap recovery and native slot conditions have guarded fallbacks; unknown native slot rules conservatively assume consumption. Search does not simulate the game's full future auto-use sequence.
 - **Scope.** Search values finished rewards but does not simulate post-craft augments, inventory payouts or combat.

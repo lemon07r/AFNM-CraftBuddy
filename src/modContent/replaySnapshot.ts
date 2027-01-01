@@ -17,6 +17,7 @@ export interface OptimizerReplaySearchConfigSnapshot extends Pick<
   | 'overcraftAmbition'
   | 'perfectionBandGoal'
   | 'completionBandCeiling'
+  | 'previousPlan'
 > {}
 
 export interface OptimizerReplayInputSnapshot {
@@ -265,7 +266,7 @@ export function buildConfigSnapshot(
   config: OptimizerConfig,
 ): Record<string, unknown> {
   return {
-    mechanicsVersion: '0.7.23',
+    mechanicsVersion: '0.7.27',
     maxQi: config.maxQi,
     maxStability: config.maxStability,
     maxCompletion: config.maxCompletion ?? null,
@@ -303,6 +304,15 @@ export function buildConfigSnapshot(
       : {}),
     ...(config.recipeConditionName
       ? { recipeConditionName: config.recipeConditionName }
+      : {}),
+    ...(config.critConversion ? { critConversion: config.critConversion } : {}),
+    ...(config.playRules
+      ? {
+          playRules: {
+            ...config.playRules,
+            excluded: config.playRules.excluded.map(buildSkillSnapshot),
+          },
+        }
       : {}),
     skills: config.skills.map(buildSkillSnapshot),
   };

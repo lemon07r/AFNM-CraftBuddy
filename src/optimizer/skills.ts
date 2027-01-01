@@ -22,6 +22,8 @@ import {
   HarmonyType,
   ScalingVariables,
   calculateExpectedCritMultiplier,
+  type CritConversion,
+  setCritConversion,
   getConditionEffects,
   getBonusAndChance,
   evaluateScaling,
@@ -595,6 +597,10 @@ export interface OptimizerConfig {
   charismaMultiplier?: number;
   /** Active recipe condition archetype name (for Recipe_Condition__* flag). */
   recipeConditionName?: string;
+  /** Live crit conversion rates; the 0.7.27 defaults apply when absent. */
+  critConversion?: CritConversion;
+  /** Player limits on planning; absent when none are set. */
+  playRules?: import('./playRules').PlayRules;
 }
 
 /**
@@ -887,7 +893,7 @@ function interceptCraftingAmount(
         amount,
         stacks: owner.stacks,
         ...(interceptor.legacyPreventionLimit === undefined
-          ? {}
+          ? undefined
           : {
               preventionLimit: interceptor.legacyPreventionLimit,
               preventedStabilityLosses:
@@ -1907,7 +1913,10 @@ function buildTechniqueScalingBase(
     harmonyData: state.harmonyData,
   });
 
-  return vars;
+  // V8 copies a compact object about 200 times faster than one its dynamic keys
+  // pushed into dictionary mode, and copying is what makes it compact. Every
+  // action scope descends from this frame, so never `delete` from one either.
+  return { ...vars };
 }
 
 function isExcludedHarmonyFoldBuff(normalizedBuff: string): boolean {
@@ -1970,11 +1979,7 @@ function applyBuffStatContributions(
     intensity *= state.intensityBuffMultiplier;
   }
 
-  const adjustedVars: ScalingVariables = {
-    ...vars,
-    control,
-    intensity,
-  };
+  const adjustedVars: ScalingVariables = { ...vars, control, intensity };
 
   // Runtime `_Oo` pre-folds `maxpool` when evaluating completion/perfection
   // boosts (e.g. Singularity Dantian) and positive-stack `successChanceBonus`
@@ -2017,11 +2022,7 @@ function applyBuffStatContributions(
       if (isExcludedHarmonyFoldBuff(normalized)) return;
       const evalScope = isLiteralScaling(scaling)
         ? vars
-        : {
-            ...vars,
-            ...tracked.internalState,
-            stacks: tracked.stacks,
-          };
+        : { ...vars, ...tracked.internalState, stacks: tracked.stacks };
       foldedSuccessChanceBonus += evaluateScalingWithMasteryUpgrades(
         scaling,
         masteryUpgrades,
@@ -2031,7 +2032,6 @@ function applyBuffStatContributions(
     });
   }
 
-  let scratchEvalVars: ScalingVariables | undefined;
   activeBuffs.forEach((tracked, buffKey) => {
     const definition = tracked.definition;
     if (!definition?.stats) return;
@@ -2056,62 +2056,28 @@ function applyBuffStatContributions(
     }
 
     let evalVars: ScalingVariables | undefined;
-    let savedNormalized: number | undefined;
-    let hadNormalized = false;
-    let savedBuffKey: number | undefined;
-    let hadBuffKey = false;
-    let usedScratch = false;
-
     if (hasNonLiteral) {
-      if (definition.additionalVariables || tracked.internalState) {
-        evalVars = {
-          ...vars,
-          ...definition.additionalVariables,
-          ...tracked.internalState,
-          stacks: tracked.stacks,
-        };
-        if (tracked.stacks > 0) {
-          if (normalizedBuff) evalVars[normalizedBuff] = tracked.stacks;
-          evalVars[buffKey] = tracked.stacks;
-        }
-        // 0.7.7+ buffs scale off trigger-written internal state (e.g. True Bifang
-        // Flame's `scaling: 'blaze'`); the keys share the eqn namespace.
-        if (tracked.internalState) {
-          for (const [stateKey, stateValue] of Object.entries(
-            tracked.internalState,
-          )) {
-            if (typeof stateValue === 'number' && Number.isFinite(stateValue)) {
-              evalVars[stateKey] = stateValue;
-            }
-          }
-        }
-        evalVars.stacks = tracked.stacks;
-      } else {
-        usedScratch = true;
-        if (!scratchEvalVars) {
-          scratchEvalVars = { ...vars };
-        }
-        evalVars = scratchEvalVars;
-        evalVars.stacks = tracked.stacks;
-        if (tracked.stacks > 0) {
-          if (normalizedBuff) {
-            hadNormalized = Object.prototype.hasOwnProperty.call(
-              evalVars,
-              normalizedBuff,
-            );
-            savedNormalized = evalVars[normalizedBuff];
-            evalVars[normalizedBuff] = tracked.stacks;
-          }
-          if (buffKey !== normalizedBuff) {
-            hadBuffKey = Object.prototype.hasOwnProperty.call(
-              evalVars,
-              buffKey,
-            );
-            savedBuffKey = evalVars[buffKey];
-            evalVars[buffKey] = tracked.stacks;
+      evalVars = {
+        ...vars,
+        ...definition.additionalVariables,
+        ...tracked.internalState,
+      };
+      if (tracked.stacks > 0) {
+        if (normalizedBuff) evalVars[normalizedBuff] = tracked.stacks;
+        evalVars[buffKey] = tracked.stacks;
+      }
+      // 0.7.7+ buffs scale off trigger-written internal state (e.g. True Bifang
+      // Flame's `scaling: 'blaze'`); the keys share the eqn namespace.
+      if (tracked.internalState) {
+        for (const [stateKey, stateValue] of Object.entries(
+          tracked.internalState,
+        )) {
+          if (typeof stateValue === 'number' && Number.isFinite(stateValue)) {
+            evalVars[stateKey] = stateValue;
           }
         }
       }
+      evalVars.stacks = tracked.stacks;
     }
 
     for (let i = 0; i < entries.length; i++) {
@@ -2178,20 +2144,6 @@ function applyBuffStatContributions(
           }
           adjustedVars[statKey] = currentValue + raw;
           break;
-        }
-      }
-    }
-
-    if (usedScratch && evalVars) {
-      evalVars.stacks = vars.stacks;
-      if (tracked.stacks > 0) {
-        if (normalizedBuff) {
-          if (hadNormalized) evalVars[normalizedBuff] = savedNormalized!;
-          else delete evalVars[normalizedBuff];
-        }
-        if (buffKey !== normalizedBuff) {
-          if (hadBuffKey) evalVars[buffKey] = savedBuffKey!;
-          else delete evalVars[buffKey];
         }
       }
     }
@@ -2290,7 +2242,7 @@ function applyConditionEffectsToVariables(
   let control = vars.control;
   let intensity = vars.intensity;
   let successChanceBonus = vars.successChanceBonus;
-  const channels = { ...vars };
+  const channels: ScalingVariables = { ...vars };
   let poolCostPercentage = normalizeRuntimeCostPercentage(
     vars.poolCostPercentage,
   );
@@ -2685,6 +2637,48 @@ function withContextVariables(
   return contextVariables ? { ...variables, ...contextVariables } : variables;
 }
 
+const preMasteryFrameCache = new WeakMap<
+  CraftingState,
+  {
+    config: OptimizerConfig;
+    conditionEffects: ConditionEffect[];
+    contextVariables: Readonly<Record<string, number>> | undefined;
+    variables: Readonly<ScalingVariables>;
+  }
+>();
+
+/** Every candidate at a node shares this frame; readers must overlay it. */
+function getPreMasteryFrame(
+  state: CraftingState,
+  config: OptimizerConfig,
+  conditionEffects: ConditionEffect[],
+  contextVariables: Readonly<Record<string, number>> | undefined,
+): Readonly<ScalingVariables> {
+  const cached = preMasteryFrameCache.get(state);
+  if (
+    cached?.config === config &&
+    cached.conditionEffects === conditionEffects &&
+    cached.contextVariables === contextVariables
+  )
+    return cached.variables;
+  const variables = withContextVariables(
+    buildPreMasteryActionVariables(
+      state,
+      config,
+      conditionEffects,
+      getHarmonyStatModifiers(state.harmonyData, config.craftingType),
+    ),
+    contextVariables,
+  );
+  preMasteryFrameCache.set(state, {
+    config,
+    conditionEffects,
+    contextVariables,
+    variables,
+  });
+  return variables;
+}
+
 function buildActionEvaluationFrame(
   state: CraftingState,
   skill: SkillDefinition,
@@ -2693,17 +2687,10 @@ function buildActionEvaluationFrame(
   includeRefinement = true,
   contextVariables?: Readonly<Record<string, number>>,
 ): ActionEvaluationFrame {
-  const harmonyMods = getHarmonyStatModifiers(
-    state.harmonyData,
-    config.craftingType,
-  );
-  let preMasteryVariables = withContextVariables(
-    buildPreMasteryActionVariables(
-      state,
-      config,
-      conditionEffects,
-      harmonyMods,
-    ),
+  let preMasteryVariables = getPreMasteryFrame(
+    state,
+    config,
+    conditionEffects,
     contextVariables,
   );
   let mastery = resolveMasteryBonuses(state, skill, preMasteryVariables);
@@ -2713,7 +2700,7 @@ function buildActionEvaluationFrame(
         state,
         config,
         conditionEffects,
-        harmonyMods,
+        getHarmonyStatModifiers(state.harmonyData, config.craftingType),
         mastery.upgrades,
       ),
       contextVariables,
@@ -3146,7 +3133,7 @@ function calculateDisciplinedTouchGainsWithFrame(
  * 1. Apply mastery bonuses to base stats
  * 2. Apply condition effects to stats
  * 3. Calculate gains using scaling formulas
- * 4. Apply expected crit multiplier (excess crit > 100% → bonus multiplier at 1:3)
+ * 4. Apply expected crit multiplier (excess crit converts per `CritConversion`)
  * 5. Apply success chance for expected value
  *
  * @param state - Current crafting state
@@ -3383,6 +3370,7 @@ function calculateUninterceptedSkillGains(
   // Preferred path: evaluate authoritative technique effects.
   if (skill.effects && skill.effects.length > 0) {
     let completionGain = 0;
+    let uncrittableCompletion = 0;
     let perfectionGain = 0;
     let stabilityGain = 0;
     let toxicityCleanse = 0;
@@ -3427,7 +3415,7 @@ function calculateUninterceptedSkillGains(
         scalingVars,
         masteryUpgrades,
         conditionFactor,
-        critFactor,
+        takesCrit(effect) ? critFactor : 1,
       );
 
       switch (effect.kind) {
@@ -3442,7 +3430,9 @@ function calculateUninterceptedSkillGains(
           if (amount < 0 && (effect.amount?.value ?? 0) > 0) {
             amount = 0;
           }
-          completionGain += amount;
+          if (effect.canCrit === false && amount > 0)
+            uncrittableCompletion += amount;
+          else completionGain += amount;
           if (recordBars && amount !== 0) {
             barContributions.push({ bar: 'completion', amount });
           }
@@ -3495,12 +3485,13 @@ function calculateUninterceptedSkillGains(
     // 0.7.10: boost stats multiply positive gains after the crit multiplier,
     // matching the runtime apply* helpers.
     const completionWithCrit =
-      completionGain > 0
+      (completionGain > 0
         ? applyGainBoost(
             completionGain * critFactor,
             scalingVars.completionBoost,
           )
-        : completionGain;
+        : completionGain) +
+      applyGainBoost(uncrittableCompletion, scalingVars.completionBoost);
     const perfectionWithCrit =
       perfectionGain > 0
         ? applyGainBoost(
@@ -4261,15 +4252,7 @@ function evaluateMasteryPhaseCondition(
   return evaluateEffectCondition(
     condition,
     state,
-    withContextVariables(
-      buildPreMasteryActionVariables(
-        state,
-        config,
-        conditionEffects,
-        getHarmonyStatModifiers(state.harmonyData, config.craftingType),
-      ),
-      contextVariables,
-    ),
+    getPreMasteryFrame(state, config, conditionEffects, contextVariables),
     0,
   );
 }
@@ -4552,6 +4535,11 @@ function expectedMasteryPayment(
   };
 }
 
+/** The game reads `canCrit` on completion effects only. */
+function takesCrit(effect: { kind: string; canCrit?: boolean }): boolean {
+  return effect.kind !== 'completion' || effect.canCrit !== false;
+}
+
 export function applySkill(
   state: CraftingState,
   skill: SkillDefinition,
@@ -4562,6 +4550,7 @@ export function applySkill(
   targetPerfection = 0,
   options: Pick<SkillGainOptions, 'successChance' | 'skipCanApplyCheck'> = {},
 ): CraftingState | null {
+  setCritConversion(config.critConversion);
   if (
     !options.skipCanApplyCheck &&
     !canApplySkill(
@@ -5163,6 +5152,7 @@ function applySkillTransition(
       }
     | undefined;
 
+  let unaliasedVariables: ScalingVariables | undefined;
   // D4i/SC build a fresh wp entity frame, not the technique's mastery/refine
   // frame. Refresh crit stats after earlier effects mutate buffs/internal state.
   // Other buff scaling retains the established intra-turn approximation.
@@ -5181,13 +5171,20 @@ function applySkillTransition(
       return buffActionFrame.variables;
     // Build from preMasteryVariables so technique mastery bonuses (% control,
     // % intensity, critchance, critmultiplier) never leak into buff/trigger scopes.
-    const variables: ScalingVariables = { ...evaluation.preMasteryVariables };
-    // Re-alias live buffs before the core values so clearing a lowercase alias
-    // can never delete a real bar or resource variable.
+    let variables: ScalingVariables;
     if (buffRevision > 0) {
-      clearBuffScalingVariables(state.buffs, variables);
-      injectBuffScalingVariables(newBuffs, variables);
+      if (!unaliasedVariables) {
+        const cleared: ScalingVariables = { ...evaluation.preMasteryVariables };
+        clearBuffScalingVariables(state.buffs, cleared);
+        unaliasedVariables = { ...cleared };
+      }
+      variables = { ...unaliasedVariables };
+    } else {
+      variables = { ...evaluation.preMasteryVariables };
     }
+    // Re-alias live buffs before the core values so a lowercase alias can never
+    // replace a real bar or resource variable.
+    if (buffRevision > 0) injectBuffScalingVariables(newBuffs, variables);
     Object.assign(variables, {
       pool: newQi,
       maxpool: qiCap,
@@ -5450,7 +5447,7 @@ function applySkillTransition(
     if (effect.kind === 'stability' && pricedRaw < 0 && raw === 0) return;
     const isBar = effect.kind === 'completion' || effect.kind === 'perfection';
     const critInputs =
-      raw > 0 && isBar
+      raw > 0 && isBar && takesCrit(effect)
         ? readBarCritInputs(actionVars, phase.critActionId)
         : undefined;
     const crit =
@@ -5597,10 +5594,10 @@ function applySkillTransition(
   if (orderedNumeric) {
     // A4i resets to wp after masteries for payment, keeping the technique id
     // but adding neither mastery crit nor refinementCritChance until effects.
-    const paymentVars = {
+    const paymentVars: ScalingVariables = {
       ...buildBuffActionVariables(),
       ...(phase.critActionId === undefined
-        ? {}
+        ? undefined
         : { critActionId: phase.critActionId }),
     };
     if (effectiveQiCost !== 0)
@@ -5693,7 +5690,7 @@ function applySkillTransition(
         actionVars,
         actionMasteryUpgrades,
         conditionResult.probability,
-        techniqueCritFactor,
+        takesCrit(effect) ? techniqueCritFactor : 1,
       );
 
       switch (effect.kind) {
@@ -5860,16 +5857,16 @@ function applySkillTransition(
     if (effect.kind === 'stability' && pricedRaw < 0 && raw === 0) return;
     const bar = effect.kind === 'completion' || effect.kind === 'perfection';
     const critInputs =
-      bar && raw > 0
+      bar && raw > 0 && takesCrit(effect)
         ? readBarCritInputs(scalingVars, scalingVars.critActionId)
         : undefined;
-    if (bar && raw > 0 && phase.includeExpectedValue !== false)
+    if (critInputs && phase.includeExpectedValue !== false)
       raw *= calculateExpectedCritMultiplier(
-        critInputs!.chance,
+        critInputs.chance,
         scalingVars.critmultiplier,
-        critInputs!.overcrit,
+        critInputs.overcrit,
         scalingVars.overcritCapBonus,
-        critInputs!.growth,
+        critInputs.growth,
       );
     const application = prepareNumericApplication(
       effect.kind,
@@ -6520,17 +6517,66 @@ export function getAvailableSkills(
     config,
     normalizedCondition,
   );
-  return config.skills.filter((skill) =>
-    canApplySkill(
-      state,
-      skill,
-      config.minStability,
-      maxToxicity,
-      normalizedCondition,
-      conditionEffects,
-      config.pillsPerRound || 1,
-      config,
+  const openerKeys = config.playRules?.openerKeys;
+  return config.skills.filter(
+    (skill) =>
+      !(
+        openerKeys?.length &&
+        openerKeys.includes(skill.key) &&
+        isOpenerCovered(state, skill)
+      ) &&
+      canApplySkill(
+        state,
+        skill,
+        config.minStability,
+        maxToxicity,
+        normalizedCondition,
+        conditionEffects,
+        config.pillsPerRound || 1,
+        config,
+      ),
+  );
+}
+
+const grantedBuffs = new WeakMap<
+  SkillDefinition,
+  ReadonlyArray<{ key: string; label: string }>
+>();
+
+/** Every buff a skill can create, including through its mastery effects. */
+export function getGrantedBuffs(
+  skill: SkillDefinition,
+): ReadonlyArray<{ key: string; label: string }> {
+  const cached = grantedBuffs.get(skill);
+  if (cached) return cached;
+  const found = new Map<string, string>();
+  const add = (buff: BuffDefinition | undefined): void => {
+    const key = normalizeBuffName(buff?.name);
+    if (key) found.set(key, buff!.name);
+  };
+  add(skill.grantedBuff);
+  for (const effect of [
+    ...(skill.effects ?? []),
+    ...(skill.masteryEntries ?? []).flatMap((entry) =>
+      Array.isArray(entry.effects) ? (entry.effects as TechniqueEffect[]) : [],
     ),
+  ]) {
+    if (effect?.kind === 'createBuff') add(effect.buff);
+  }
+  const result = Array.from(found, ([key, label]) => ({ key, label }));
+  grantedBuffs.set(skill, result);
+  return result;
+}
+
+/** An opener waits only while everything it would grant is still running. */
+function isOpenerCovered(
+  state: CraftingState,
+  skill: SkillDefinition,
+): boolean {
+  const granted = getGrantedBuffs(skill);
+  return (
+    granted.length > 0 &&
+    granted.every(({ key }) => state.getBuffStacks(key) > 0)
   );
 }
 

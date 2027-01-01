@@ -50,7 +50,9 @@ describe('overlayLayout', () => {
     });
 
     const availableWidth =
-      975 - (occupiedRect.right + OVERLAY_SAFE_GUTTER_PX) - OVERLAY_EDGE_MARGIN_PX;
+      975 -
+      (occupiedRect.right + OVERLAY_SAFE_GUTTER_PX) -
+      OVERLAY_EDGE_MARGIN_PX;
     const expectedWidth = Math.max(
       0,
       availableWidth - getOverlayPanelBleed(false),

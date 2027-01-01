@@ -27,6 +27,7 @@ import type {
   RootState,
 } from 'afnm-types';
 import {
+  bandThreshold,
   BuffType,
   getBonusAndChance,
   type SkillDefinition,
@@ -643,6 +644,18 @@ export function extractCapCandidate(
     }
   }
   return undefined;
+}
+
+/** Far beyond any reachable band: each one is 1.3x wider than the last. */
+const UNBOUNDED_CAP_BANDS = 30;
+
+/**
+ * A finite stand-in for an unlimited bar. Tournament pieces are judged on every
+ * Perfection band, so treating their cap as unknown would price extra bands at
+ * nothing. A finite number also survives JSON snapshots and worker messages.
+ */
+export function unboundedCap(bandWidth: number): number {
+  return bandThreshold(bandWidth, UNBOUNDED_CAP_BANDS);
 }
 
 export function extractCompletionBonusStacks(

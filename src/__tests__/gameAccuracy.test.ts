@@ -42,22 +42,18 @@ describe('Game-Accurate Mechanics', () => {
       expect(result).toBeCloseTo(1.25, 2);
     });
 
-    it('should convert excess crit chance to bonus multiplier at 1:3 ratio', () => {
+    it('should convert excess crit chance to bonus multiplier at 1:1.5 ratio', () => {
       // 150% crit chance, 150% base crit multiplier
-      // Excess: 50% → +150% bonus (50 * 3 = 150)
-      // Effective multiplier: 150% + 150% = 300% (3x)
-      // Always crits (100% capped), so expected = 3x
+      // Excess: 50% → +75% bonus, so every hit is a 225% crit
       const result = calculateExpectedCritMultiplier(150, 150);
-      // 1.0 * 3.0 = 3.0
-      expect(result).toBeCloseTo(3.0, 2);
+      expect(result).toBeCloseTo(2.25, 2);
     });
 
     it('should handle very high crit chance for late-game', () => {
       // 200% crit chance, 200% base crit multiplier
-      // Excess: 100% → +300% bonus
-      // Effective multiplier: 200% + 300% = 500% (5x)
+      // Excess: 100% → +150% bonus, so every hit is a 350% crit
       const result = calculateExpectedCritMultiplier(200, 200);
-      expect(result).toBeCloseTo(5.0, 2);
+      expect(result).toBeCloseTo(3.5, 2);
     });
 
     it('should handle 0% crit chance', () => {
@@ -80,7 +76,7 @@ describe('Game-Accurate Mechanics', () => {
       try {
         for (let i = 0; i < 20; i++) {
           expect(calculateExpectedCritMultiplier(50, 150)).toBe(1.25);
-          expect(calculateExpectedCritMultiplier(150, 150)).toBe(3);
+          expect(calculateExpectedCritMultiplier(150, 150)).toBe(2.25);
         }
       } finally {
         random.mockRestore();

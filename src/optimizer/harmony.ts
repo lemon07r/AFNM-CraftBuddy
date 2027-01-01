@@ -766,8 +766,10 @@ function processEccentricDecree(
     };
   }
 
-  // 0.7.6 fires `onBarChange` once per completion/perfection application, so a
-  // turn can score several times and flip focus part-way through. Replay the
+  // `onBarChange` fires once per completion/perfection application, so a turn
+  // can score several times. Since 0.7.26 focus stays fixed for the whole action
+  // and flips at most once, against the bar value the action started from.
+  // Replay the
   // recorded applications in order; with no events (pre-0.7.6 fixtures, or an
   // action that moved no bar) fall back to a single end-of-turn delta, which is
   // what the 0.7.5 `processEffect` did.
@@ -784,6 +786,14 @@ function processEccentricDecree(
 
   let harmonyDelta = 0;
   let poolDelta = 0;
+  const startCompletion = clampBarValue(
+    decree.actionStartCompletion ?? decree.lastCompletion,
+    context.maxCompletion,
+  );
+  const startPerfection = clampBarValue(
+    decree.actionStartPerfection ?? decree.lastPerfection,
+    context.maxPerfection,
+  );
 
   for (const event of events) {
     const completion = clampBarValue(event.completion, context.maxCompletion);
@@ -804,28 +814,38 @@ function processEccentricDecree(
       poolDelta += ECCENTRIC_DECREE_STRAY_POOL;
     }
 
-    const bandTarget =
-      decree.focusedBar === 'completion'
-        ? context.targetCompletion
-        : context.targetPerfection;
-    const previousFocusedValue =
-      decree.focusedBar === 'completion'
-        ? decree.lastCompletion
-        : decree.lastPerfection;
-    const nextFocusedValue =
-      decree.focusedBar === 'completion' ? completion : perfection;
-
     decree.lastCompletion = completion;
     decree.lastPerfection = perfection;
-
-    const clearedBand =
-      getBonusAndChance(nextFocusedValue, bandTarget).guaranteed >
-      getBonusAndChance(previousFocusedValue, bandTarget).guaranteed;
-    if (clearedBand) {
-      decree.focusedBar =
-        decree.focusedBar === 'completion' ? 'perfection' : 'completion';
-    }
   }
+
+  const focusIsCompletion = decree.focusedBar === 'completion';
+  const bandTarget = focusIsCompletion
+    ? context.targetCompletion
+    : context.targetPerfection;
+  const endCompletion = clampBarValue(
+    context.completion,
+    context.maxCompletion,
+  );
+  const endPerfection = clampBarValue(
+    context.perfection,
+    context.maxPerfection,
+  );
+  if (
+    getBonusAndChance(
+      focusIsCompletion ? endCompletion : endPerfection,
+      bandTarget,
+    ).guaranteed >
+    getBonusAndChance(
+      focusIsCompletion ? startCompletion : startPerfection,
+      bandTarget,
+    ).guaranteed
+  ) {
+    decree.focusedBar = focusIsCompletion ? 'perfection' : 'completion';
+  }
+  decree.lastCompletion = endCompletion;
+  decree.lastPerfection = endPerfection;
+  decree.actionStartCompletion = endCompletion;
+  decree.actionStartPerfection = endPerfection;
 
   return {
     harmonyData: {

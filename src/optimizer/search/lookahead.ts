@@ -12,6 +12,7 @@ import {
 } from '../skills';
 
 import { CraftingState } from '../state';
+import { setCritConversion } from '../gameTypes';
 
 import type {
   CraftingConditionType,
@@ -61,9 +62,11 @@ import {
   compareTieBreakMetrics,
   rankRecommendations,
   createRecommendationTieMetrics,
+  promoteBestFinisher,
 } from './ranking';
 
 import { willAutoFinish } from '../outcome';
+import { countUpkeepMisses } from '../playRules';
 
 import {
   scoreFinishedOutcome,
@@ -71,6 +74,15 @@ import {
   getGoalPriorityWeights,
   SCORING,
 } from './scoring';
+
+/** Share of the time and node budget held back for playing moves to the end. */
+const FINISH_PROBE_SHARE = 0.4;
+const FINISH_PROBE_FIRST_WIDTH = 1;
+const FINISH_PROBE_MAX_WIDTH = 16;
+/** Worth of a full pool of Qi or Stability, as a share of the best gain so far. */
+const FINISH_PROBE_RESOURCE_SHARE = 0.3;
+/** Bounds crafts that can sustain themselves; reported crafts end by 60. */
+const FINISH_PROBE_MAX_TURNS = 80;
 
 import {
   hasFatalTechniqueFailure,
@@ -85,8 +97,12 @@ import {
 } from './safety';
 
 import { getNormalizedCacheKey } from './cacheKey';
+import { hasResourceCondition } from './resourceConditions';
 
 import { estimateGoalUnlockOrderingBonus } from './unlocks';
+
+/** Bounds the memory held by remembered expansions; later nodes re-simulate. */
+const MAX_EXPANSIONS = 20_000;
 
 function actionConsumesTurn(skill: SkillDefinition): boolean {
   if (skill.consumesTurn !== undefined) {
@@ -189,6 +205,7 @@ function createInternalLookaheadSession(
   forecastedConditionTypes: CraftingConditionType[],
   searchConfig: Partial<SearchConfig>,
 ): { step: () => boolean; finalize: () => SearchResult } {
+  setCritConversion(config.critConversion);
   // Merge with default search config
   const cfg: SearchConfig = { ...DEFAULT_SEARCH_CONFIG, ...searchConfig };
   // Stock Uncontrollable Flames is equipment-granted and permanent for the
@@ -370,12 +387,18 @@ function createInternalLookaheadSession(
     }
     return baseScore;
   };
+  const upkeepBuffKeys = config.playRules?.upkeepBuffKeys ?? [];
+  const upkeepMissCost =
+    totalTargetMagnitudeForOrdering * SCORING.UPKEEP_MISS_WEIGHT;
   const scoreFloorEnd = (floorState: CraftingState): number =>
     scoreStateWithTerminalPenalty(floorState, normalizedCurrentCondition, true);
   const scoreCandidateContinuation = (
     candidate: Pick<
       SearchMoveCandidate,
-      'nextState' | 'survivabilityFloor' | 'requiresProbabilisticSurvival'
+      | 'nextState'
+      | 'survivabilityFloor'
+      | 'requiresProbabilisticSurvival'
+      | 'upkeepMisses'
     >,
     continuationScore: number,
   ): number =>
@@ -386,7 +409,8 @@ function createInternalLookaheadSession(
       candidate.requiresProbabilisticSurvival,
       stateWillAutoFinish(candidate.nextState),
       scoreFloorEnd,
-    );
+    ) -
+    (candidate.upkeepMisses ?? 0) * upkeepMissCost;
   const buildSearchStateForContinuation = (
     currentState: CraftingState,
     skill: SkillDefinition,
@@ -507,6 +531,13 @@ function createInternalLookaheadSession(
   const crossStepTable = cfg.transpositionCache;
   let cache: TranspositionCache = new Map();
   let acceptedCache: TranspositionCache = new Map();
+  // Iterative deepening revisits the same state objects on every pass. Keeping
+  // their simulated moves makes a deeper pass pay only for its new frontier.
+  const expansions = new WeakMap<
+    CraftingState,
+    Map<string, { candidates: SearchMoveCandidate[]; complete: boolean }>
+  >();
+  let expansionCount = 0;
 
   // Probe the cross-step table for a completed-pass entry from an earlier
   // step of this craft scope. Used for budget-truncated frontier fallbacks
@@ -665,8 +696,40 @@ function createInternalLookaheadSession(
     currentConditionAtDepth: CraftingConditionType,
     nextConditionQueueAtDepth: CraftingConditionType[],
     conditionEffectsAtDepth: ReturnType<typeof getConditionEffectsForConfig>,
-    useGuaranteedSafeStabilizeGate: boolean = false,
+    // Interior nodes descend only into the beam and accept a trimmed list.
+    beamOnly = false,
   ): SearchMoveCandidate[] {
+    const cachedBestMoveKey =
+      getCachedBestMoveKey(
+        acceptedCache,
+        currentState,
+        currentConditionAtDepth,
+        nextConditionQueueAtDepth,
+        Math.max(0, remainingDepth - 1),
+      ) ??
+      probeCrossStepEntry(
+        currentState,
+        currentConditionAtDepth,
+        nextConditionQueueAtDepth,
+        Math.max(0, remainingDepth - 1),
+      )?.bestMove ??
+      null;
+    // Ordering prices the condition the move leads into, never the rest of the
+    // queue. Depth is absent on purpose: it is what lets a pass reuse the last.
+    const expansionKey = `${currentConditionAtDepth}|${hasConditionTransitionProvider() ? nextConditionQueueAtDepth.join('|') : (nextConditionQueueAtDepth[0] ?? '-')}`;
+    const known = expansions.get(currentState)?.get(expansionKey);
+    if (
+      known &&
+      (known.complete ||
+        (beamOnly &&
+          (!cachedBestMoveKey ||
+            known.candidates.some(
+              ({ skill }) => skill.key === cachedBestMoveKey,
+            ))))
+    ) {
+      return promoteCandidate(known.candidates, cachedBestMoveKey);
+    }
+
     const availableSkills = getAvailableSkills(
       currentState,
       config,
@@ -680,7 +743,7 @@ function createInternalLookaheadSession(
       availableSkills,
       conditionEffectsAtDepth,
       currentConditionAtDepth,
-      useGuaranteedSafeStabilizeGate,
+      true,
     );
     const candidates: SearchMoveCandidate[] = [];
 
@@ -766,12 +829,24 @@ function createInternalLookaheadSession(
         immediateProgress,
         requiresProbabilisticSurvival,
         unsafeWithGuaranteedSafeAlternative,
+        fatalTechniqueFailure,
       });
     }
 
-    const filteredCandidates = candidates;
+    if (upkeepBuffKeys.length > 0) {
+      const misses = countUpkeepMisses(
+        candidates.map(({ nextState }) => nextState),
+        upkeepBuffKeys,
+      );
+      candidates.forEach((candidate, index) => {
+        // A move that resolves the craft owes nothing to the next turn.
+        if (stateWillAutoFinish(candidate.nextState)) return;
+        candidate.upkeepMisses = misses[index];
+        candidate.orderingScore -= misses[index] * upkeepMissCost;
+      });
+    }
 
-    filteredCandidates.sort((a, b) => {
+    candidates.sort((a, b) => {
       const scoreDiff = b.orderingScore - a.orderingScore;
       if (Math.abs(scoreDiff) > scoreTieWindow) {
         return scoreDiff;
@@ -779,37 +854,39 @@ function createInternalLookaheadSession(
       return compareMoveCandidatesForTie(b, a, currentState);
     });
 
-    // Promote only previously accepted principal-variation moves. Using the
-    // live in-progress cache here can let a partially explored sibling branch
-    // steer beam truncation for the current frontier. The cross-step table
-    // qualifies the same way: it only holds completed passes from earlier
-    // steps of this craft scope.
-    const cachedBestMoveKey =
-      getCachedBestMoveKey(
-        acceptedCache,
-        currentState,
-        currentConditionAtDepth,
-        nextConditionQueueAtDepth,
-        Math.max(0, remainingDepth - 1),
-      ) ??
-      probeCrossStepEntry(
-        currentState,
-        currentConditionAtDepth,
-        nextConditionQueueAtDepth,
-        Math.max(0, remainingDepth - 1),
-      )?.bestMove ??
-      null;
-    if (cachedBestMoveKey) {
-      const cachedIndex = filteredCandidates.findIndex(
-        (candidate) => candidate.skill.key === cachedBestMoveKey,
-      );
-      if (cachedIndex > 0) {
-        const [cachedCandidate] = filteredCandidates.splice(cachedIndex, 1);
-        filteredCandidates.unshift(cachedCandidate);
-      }
+    if (expansionCount < MAX_EXPANSIONS) {
+      const keep = beamOnly ? Math.max(3, cfg.beamWidth) : Infinity;
+      let byCondition = expansions.get(currentState);
+      if (!byCondition) expansions.set(currentState, (byCondition = new Map()));
+      byCondition.set(expansionKey, {
+        candidates: candidates.slice(0, keep),
+        complete: candidates.length <= keep,
+      });
+      expansionCount++;
     }
 
-    return filteredCandidates;
+    return promoteCandidate(candidates, cachedBestMoveKey);
+  }
+
+  /**
+   * Promote only previously accepted principal-variation moves. Using the live
+   * in-progress cache here can let a partially explored sibling branch steer
+   * beam truncation for the current frontier. The cross-step table qualifies
+   * the same way: it only holds completed passes from earlier steps.
+   */
+  function promoteCandidate(
+    candidates: SearchMoveCandidate[],
+    key: string | null,
+  ): SearchMoveCandidate[] {
+    const index = key
+      ? candidates.findIndex(({ skill }) => skill.key === key)
+      : -1;
+    if (index <= 0) return candidates;
+    return [
+      candidates[index],
+      ...candidates.slice(0, index),
+      ...candidates.slice(index + 1),
+    ];
   }
 
   if (stateWillAutoFinish(state)) {
@@ -844,6 +921,16 @@ function createInternalLookaheadSession(
 
   // Flag to signal early termination due to time/node budget
   let shouldTerminate = false;
+  // One of several workers may hold a single move; its finish still counts.
+  const reservesFinishProbe =
+    cfg.finishProbeRoots > 1 &&
+    cfg.useIterativeDeepening &&
+    depth > 1 &&
+    (!!cfg.rootSkillKeys?.length ||
+      getAvailableSkills(state, config, normalizedCurrentCondition).length > 1);
+  const deepeningShare = reservesFinishProbe ? 1 - FINISH_PROBE_SHARE : 1;
+  const deepeningTimeMs = cfg.timeBudgetMs * deepeningShare;
+  const deepeningNodes = Math.ceil(cfg.maxNodes * deepeningShare);
 
   /**
    * Check if we should terminate search early due to budget constraints
@@ -857,13 +944,13 @@ function createInternalLookaheadSession(
     }
 
     // Check time budget
-    if (Date.now() - startTime > cfg.timeBudgetMs) {
+    if (Date.now() - startTime > deepeningTimeMs) {
       shouldTerminate = true;
       return true;
     }
 
     // Check node budget
-    if (metrics.nodesExplored >= cfg.maxNodes) {
+    if (metrics.nodesExplored >= deepeningNodes) {
       shouldTerminate = true;
       return true;
     }
@@ -877,7 +964,7 @@ function createInternalLookaheadSession(
    * budget as exploring a new frontier node.
    */
   function consumeNodeBudget(): boolean {
-    if (metrics.nodesExplored >= cfg.maxNodes) {
+    if (metrics.nodesExplored >= deepeningNodes) {
       shouldTerminate = true;
       return false;
     }
@@ -1293,7 +1380,6 @@ function createInternalLookaheadSession(
           conditionAtDepth,
           conditionQueueAtDepth,
           conditionEffectsAtDepth,
-          true,
         );
         for (const candidate of orderedFallbackCandidates) {
           const skill = candidate.skill;
@@ -1490,7 +1576,6 @@ function createInternalLookaheadSession(
       conditionAtDepth,
       nextConditionQueueAtDepth,
       followUpConditionEffects,
-      true,
     );
     if (orderedFollowUpCandidates.length === 0) {
       return undefined;
@@ -1545,7 +1630,6 @@ function createInternalLookaheadSession(
       normalizedCurrentCondition,
       initialConditionQueue,
       currentConditionEffects,
-      true,
     );
     // Worker-pool root partitioning: restrict this call to its slice of the
     // root candidates. Deeper frontiers always see the full move set.
@@ -1628,6 +1712,7 @@ function createInternalLookaheadSession(
           (endsCraft || terminalState.isTerminal) &&
           !goalsMet(newState, targetCompletion, targetPerfection),
         requiresProbabilisticSurvival: candidate.requiresProbabilisticSurvival,
+        failureEndsCraft: candidate.fatalTechniqueFailure,
         ...terminalState,
       });
     }
@@ -1814,7 +1899,7 @@ function createInternalLookaheadSession(
     Array.isArray(cfg.rootSkillKeys) && cfg.rootSkillKeys.length > 0;
   let planIndex = 0;
 
-  const step = (): boolean => {
+  const deepen = (): boolean => {
     while (
       planIndex < depthPlan.length &&
       depthPlan[planIndex] <= baselineDepth
@@ -1900,7 +1985,348 @@ function createInternalLookaheadSession(
     return planIndex < depthPlan.length && !checkBudget();
   };
 
+  /** Best finished line found for a root move, and the moves that follow it. */
+  interface FinishLine {
+    score: number;
+    path: string[];
+    exact: boolean;
+  }
+  let finishLines = new Map<string, FinishLine>();
+  let finishProbeWidth = FINISH_PROBE_FIRST_WIDTH;
+  let finishProbeRoots: Array<{
+    root: SearchMoveCandidate;
+    plan: string[];
+  }> | null = null;
+
+  const finishBudgetSpent = (): boolean =>
+    cfg.shouldAbort?.() === true ||
+    Date.now() - startTime > cfg.timeBudgetMs ||
+    metrics.nodesExplored >= cfg.maxNodes;
+
+  interface ProbeLine {
+    state: CraftingState;
+    condition: CraftingConditionType;
+    queue: CraftingConditionType[];
+    moves: SearchMoveCandidate[];
+    order: number;
+    /** What the craft would pay out if it ended here. */
+    payout: number;
+    /**
+     * The payout after the survival and upkeep penalties of the moves so far.
+     * Only compares lines that are otherwise alike: ranking the beam by it
+     * starves risky setups that later moves would have rescued.
+     */
+    settled: number;
+    /** Still following the line the main search found. */
+    planned: boolean;
+  }
+
+  const payoutOf = (
+    candidate: CraftingState,
+    condition: CraftingConditionType,
+  ): number => scoreStateWithTerminalPenalty(candidate, condition, true);
+
+  const rootPayout = payoutOf(state, normalizedCurrentCondition);
+
+  /** Score of a line once every move on it has paid its own penalties. */
+  const scoreLine = (moves: SearchMoveCandidate[], end: number): number =>
+    moves.reduceRight(
+      (score, move) => scoreCandidateContinuation(move, score),
+      end,
+    );
+
+  // With an effect gated on Qi or Stability, having more is not always better.
+  const moreResourcesNeverHurt = !hasResourceCondition([
+    config.skills,
+    Array.from(state.buffs.values()),
+  ]);
+
+  /** Everything besides Qi, Stability and the bars that shapes later turns. */
+  const setupKeyOf = ({ state: end, condition, queue }: ProbeLine): string =>
+    [...end.getCacheKey().split(':').slice(4), condition, ...queue].join(':');
+
+  /**
+   * Keep the lines worth playing on. The usual ordering score values setup but
+   * not progress inside a band, so on its own it fills the beam with equally
+   * scored lines that only burn resources. Lines with no advantage over
+   * another are dropped, then the seats alternate between the best payout with
+   * unspent resources priced in, the best payout now and the best setup.
+   */
+  function selectProbeLines(
+    lines: ProbeLine[],
+    width: number,
+    resourceValue: number,
+  ): { kept: ProbeLine[]; dropped: boolean } {
+    const setups = new Map<string, ProbeLine[]>();
+    for (const line of lines) {
+      const key = setupKeyOf(line);
+      const group = setups.get(key);
+      if (group) group.push(line);
+      else setups.set(key, [line]);
+    }
+    const outclassed = (line: ProbeLine, group: ProbeLine[]): boolean =>
+      group.some(
+        (other) =>
+          moreResourcesNeverHurt &&
+          other !== line &&
+          other.settled >= line.settled &&
+          other.state.completion >= line.state.completion &&
+          other.state.perfection >= line.state.perfection &&
+          other.state.qi >= line.state.qi &&
+          other.state.stability >= line.state.stability &&
+          other.state.maxStability >= line.state.maxStability,
+      );
+    const useful = Array.from(setups.values()).flatMap((group) =>
+      group.filter((line) => line.planned || !outclassed(line, group)),
+    );
+    if (useful.length <= width) return { kept: useful, dropped: false };
+    const potential = ({ state: end, payout }: ProbeLine): number =>
+      payout +
+      resourceValue *
+        (end.qi / Math.max(1, state.qi) +
+          end.stability / Math.max(1, state.initialMaxStability));
+    const rankings = [
+      potential,
+      ({ payout }: ProbeLine): number => payout,
+      ({ order }: ProbeLine): number => order,
+    ].map((value) => [...useful].sort((a, b) => value(b) - value(a)));
+    const kept = new Set(useful.filter(({ planned }) => planned));
+    for (let rank = 0; kept.size < width; rank++) {
+      for (const ranking of rankings) {
+        if (kept.size < width) kept.add(ranking[rank]);
+      }
+    }
+    return { kept: Array.from(kept), dropped: true };
+  }
+
+  /**
+   * Play one root move to the end of the craft with a breadth-first beam. A
+   * depth-limited leaf has to guess what the remaining Qi and Stability are
+   * worth; a finished line has already spent them.
+   *
+   * Returns null when the budget ran out. `exact` means no line was dropped.
+   */
+  function probeFinish(
+    root: SearchMoveCandidate,
+    plan: readonly string[],
+    width: number,
+  ): FinishLine | null {
+    let best: Omit<FinishLine, 'exact'> = { score: -Infinity, path: [] };
+    let exact = true;
+    // What spending everything has bought so far, or one whole craft's worth.
+    const resourceValue =
+      FINISH_PROBE_RESOURCE_SHARE *
+      Math.max(
+        totalTargetMagnitudeForOrdering,
+        ...Array.from(finishLines.values(), ({ score }) => score - rootPayout),
+      );
+    const settle = (
+      finished: CraftingState,
+      condition: CraftingConditionType,
+      moves: SearchMoveCandidate[],
+    ): void => {
+      const score = scoreLine(moves, payoutOf(finished, condition));
+      if (score > best.score) {
+        best = { score, path: moves.slice(1).map(({ skill }) => skill.name) };
+      }
+    };
+    const advance = (
+      move: SearchMoveCandidate,
+      condition: CraftingConditionType,
+      queue: CraftingConditionType[],
+    ) =>
+      getMostLikelyConditionStateAfterSkill(
+        move.searchState,
+        condition,
+        queue,
+        move.skill,
+      );
+    if (stateWillAutoFinish(root.searchState)) {
+      settle(root.searchState, normalizedCurrentCondition, [root]);
+      return { ...best, exact };
+    }
+    const first = advance(
+      root,
+      normalizedCurrentCondition,
+      initialConditionQueue,
+    );
+    let frontier: ProbeLine[] = [
+      {
+        state: root.searchState,
+        condition: first.nextCondition,
+        queue: first.nextQueue,
+        moves: [root],
+        order: 0,
+        payout: 0,
+        settled: 0,
+        planned: plan.length > 0,
+      },
+    ];
+    for (
+      let turn = 0;
+      turn < FINISH_PROBE_MAX_TURNS && frontier.length > 0;
+      turn++
+    ) {
+      const next = new Map<string, ProbeLine>();
+      for (const line of frontier) {
+        if (finishBudgetSpent()) return null;
+        const moves = buildOrderedMoveCandidates(
+          line.state,
+          1,
+          line.condition,
+          line.queue,
+          getConditionEffectsForConfig(config, line.condition),
+        );
+        metrics.nodesExplored++;
+        if (moves.length === 0) {
+          settle(line.state, line.condition, line.moves);
+          continue;
+        }
+        for (const move of moves) {
+          const planned = line.planned && move.skill.name === plan[turn];
+          const path = [...line.moves, move];
+          if (stateWillAutoFinish(move.searchState)) {
+            settle(move.searchState, line.condition, path);
+            continue;
+          }
+          const after = advance(move, line.condition, line.queue);
+          const key = `${move.searchState.getCacheKey()}:${move.searchState.completion}:${move.searchState.perfection}:${after.nextCondition}:${after.nextQueue.join()}`;
+          const payout = payoutOf(move.searchState, line.condition);
+          const settled = scoreLine(path, payout);
+          const known = next.get(key);
+          if (
+            known &&
+            (known.planned ||
+              known.settled > settled ||
+              (known.settled === settled && known.order >= move.orderingScore))
+          ) {
+            if (planned) known.planned = true;
+            continue;
+          }
+          next.set(key, {
+            state: move.searchState,
+            condition: after.nextCondition,
+            queue: after.nextQueue,
+            moves: path,
+            order: move.orderingScore,
+            payout,
+            settled,
+            planned,
+          });
+        }
+      }
+      const { kept, dropped } = selectProbeLines(
+        Array.from(next.values()),
+        width,
+        resourceValue,
+      );
+      if (dropped) exact = false;
+      frontier = kept;
+    }
+    if (frontier.length > 0) exact = false;
+    return { ...best, exact };
+  }
+
+  /** The follow-up line the main search stored behind a root move. */
+  function planAfter(candidate: SearchMoveCandidate): string[] {
+    const { nextCondition, nextQueue } = getMostLikelyConditionStateAfterSkill(
+      candidate.searchState,
+      normalizedCurrentCondition,
+      initialConditionQueue,
+      candidate.skill,
+    );
+    return findOptimalPath(
+      candidate.searchState,
+      actionConsumesTurn(candidate.skill)
+        ? Math.max(0, usedDepth - 1)
+        : usedDepth,
+      1,
+      nextCondition,
+      nextQueue,
+    ).path;
+  }
+
+  /**
+   * Contenders by the usual ranking plus the best raw scores, because the
+   * ranking puts every move that may end the craft early behind every move
+   * that cannot, however much better it finishes.
+   */
+  function selectFinishProbeRoots(): NonNullable<typeof finishProbeRoots> {
+    const byKey = new Map(
+      buildOrderedMoveCandidates(
+        state,
+        1,
+        normalizedCurrentCondition,
+        initialConditionQueue,
+        rootConditionEffects,
+      ).map((candidate) => [candidate.skill.key, candidate]),
+    );
+    const byScore = [...scoredSkills].sort((a, b) => b.score - a.score);
+    const [plannedName, ...plannedRest] = cfg.previousPlan ?? [];
+    const keys = new Set<string>();
+    for (const { skill } of scoredSkills) {
+      if (skill.name === plannedName) keys.add(skill.key);
+    }
+    for (let i = 0; i < scoredSkills.length; i++) {
+      for (const list of [scoredSkills, byScore]) {
+        if (keys.size < cfg.finishProbeRoots) keys.add(list[i].skill.key);
+      }
+    }
+    const roots: NonNullable<typeof finishProbeRoots> = [];
+    for (const key of Array.from(keys)) {
+      const root = byKey.get(key);
+      if (!root) continue;
+      const plan =
+        root.skill.name === plannedName ? plannedRest : planAfter(root);
+      roots.push({ root, plan });
+    }
+    return roots;
+  }
+
+  function acceptFinishPass(pass: Map<string, FinishLine>): void {
+    finishLines = pass;
+    metrics.finishProbe = {
+      width: finishProbeWidth,
+      tieWindow: scoreTieWindow,
+    };
+  }
+
+  /** One widening pass over the contenders. */
+  function stepFinishProbe(): boolean {
+    if (!reservesFinishProbe) return false;
+    if (finishBudgetSpent()) return false;
+    finishProbeRoots ??= selectFinishProbeRoots();
+    const pass = new Map(finishLines);
+    let exact = true;
+    for (const { root, plan } of finishProbeRoots) {
+      const known = pass.get(root.skill.key);
+      if (known?.exact) continue;
+      const line = probeFinish(root, plan, finishProbeWidth);
+      if (!line) {
+        // Later passes are wider, so a partial one would favor its own lines.
+        // A partial first pass is all that slow PCs and big rosters get.
+        if (finishLines.size === 0 && pass.size > 1) acceptFinishPass(pass);
+        return false;
+      }
+      exact = exact && line.exact;
+      if (!known || line.exact || line.score > known.score)
+        pass.set(root.skill.key, line);
+    }
+    acceptFinishPass(pass);
+    finishProbeWidth *= 2;
+    return !exact && finishProbeWidth <= FINISH_PROBE_MAX_WIDTH;
+  }
+
+  let deepening = true;
+  const step = (): boolean => {
+    setCritConversion(config.critConversion);
+    if (!deepening) return stepFinishProbe();
+    deepening = deepen();
+    return deepening || (reservesFinishProbe && !finishBudgetSpent());
+  };
+
   const finalize = (): SearchResult => {
+    setCritConversion(config.critConversion);
     if (metrics.depthReached === 0) {
       metrics.depthReached = usedDepth;
     }
@@ -1943,6 +2369,14 @@ function createInternalLookaheadSession(
         );
       },
     );
+    finishLines.forEach((line, key) => {
+      const probed = rankedSkills.find((entry) => entry.skill.key === key);
+      if (probed && Number.isFinite(line.score)) {
+        probed.finishScore = line.score;
+        probed.finishExact = line.exact;
+      }
+    });
+    promoteBestFinisher(rankedSkills, scoreTieWindow);
     populateFollowUpSkills(rankedSkills, usedDepth);
     populateSetupHints(
       rankedSkills,
@@ -2014,15 +2448,18 @@ function createInternalLookaheadSession(
         initialConditionQueue,
         bestFirstMove,
       );
-      const { path } = findOptimalPath(
-        stateAfterFirstMove,
-        actionConsumesTurn(bestFirstMove)
-          ? Math.max(0, usedDepth - 1)
-          : usedDepth,
-        1,
-        firstMoveConditionState.nextCondition,
-        firstMoveConditionState.nextQueue,
-      );
+      const finishLine = finishLines.get(bestFirstMove.key);
+      const path =
+        finishLine?.path ??
+        findOptimalPath(
+          stateAfterFirstMove,
+          actionConsumesTurn(bestFirstMove)
+            ? Math.max(0, usedDepth - 1)
+            : usedDepth,
+          1,
+          firstMoveConditionState.nextCondition,
+          firstMoveConditionState.nextQueue,
+        ).path;
       optimalRotation = [bestFirstMove.name, ...path];
 
       // Ensure the top recommendation's follow-up matches the rotation.

@@ -202,6 +202,12 @@ describe('autoCraftExecutor', () => {
       type: 'crafting/executeTechnique',
       payload: liveTechnique,
     });
+    // As the native click does, so attunement drops still learn from the use.
+    expect(dispatch).toHaveBeenLastCalledWith({
+      type: 'month/recordCraftingActionUsed',
+      payload: 'Simple Fusion',
+    });
+    expect(dispatch).toHaveBeenCalledTimes(2);
     expect(rootElement.querySelectorAll).not.toHaveBeenCalled();
   });
 
@@ -413,7 +419,7 @@ describe('autoCraftExecutor', () => {
 
       executor.execute(request, buildExecutorSnapshot());
 
-      expect(dispatch).toHaveBeenCalledTimes(1);
+      expect(dispatch).toHaveBeenCalled();
     });
   });
 

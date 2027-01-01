@@ -158,6 +158,10 @@ const SCORING = {
   // a currently-false expression gate or unlock a buffRequirement. Sized
   // in magnitude units so delayed-payoff lines survive beam pruning.
   GOAL_UNLOCK_ORDERING_WEIGHT: 0.5,
+  // Player-selected upkeep: cost, in magnitude units, of each turn spent with a
+  // kept buff down while a legal move would hold it. Above an ordinary turn's
+  // progress, well under a tier (2×), so upkeep never throws the craft away.
+  UPKEEP_MISS_WEIGHT: 0.15,
 } as const;
 
 function getGoalPriorityWeights(

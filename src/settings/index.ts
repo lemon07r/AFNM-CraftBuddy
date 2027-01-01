@@ -15,6 +15,12 @@ import {
   normalizeAutoCraftPolicy,
   type AutoCraftPolicy,
 } from './autoCraft';
+import {
+  normalizeKeptBuffs,
+  normalizeSkillRules,
+  type KeptBuff,
+  type SkillRule,
+} from './playRules';
 
 export interface CraftBuddySettings {
   /** Lookahead search depth (1-96, default: 48) */
@@ -35,9 +41,9 @@ export interface CraftBuddySettings {
   showOptimalRotation: boolean;
 
   // Performance settings for late-game optimization
-  /** Maximum time budget for search in milliseconds (100-10000, default: 2000) */
+  /** Maximum time budget for search in milliseconds (100-10000) */
   searchTimeBudgetMs: number;
-  /** Maximum nodes to explore before stopping (1000-5000000, default: 1000000) */
+  /** Maximum nodes to explore before stopping (1000-200000) */
   searchMaxNodes: number;
   /** Beam width - max branches to explore at each level (3-20, default: 5) */
   searchBeamWidth: number;
@@ -71,6 +77,10 @@ export interface CraftBuddySettings {
    * instantiates its own engine (a few MB of memory per thread).
    */
   searchThreads: SearchThreadCount;
+  /** Skills the player excluded or limited to opening use. */
+  skillRules: SkillRule[];
+  /** Buffs the player wants kept active. */
+  keptBuffs: KeptBuff[];
   /** Preferred policy for per-craft automatic execution mode. */
   preferredAutoModePolicy: AutoCraftPolicy;
   /** Text size multiplier for CraftBuddy's own UI (1 = default). */
@@ -130,43 +140,52 @@ const STORAGE_KEY = 'craftbuddy_settings';
 const SEARCH_DEFAULTS_RESET_VERSION_KEY =
   'craftbuddy_search_defaults_reset_version';
 const SEARCH_DEFAULTS_RESET_VERSION = '3';
+const PRESET_BUDGET_VERSION_KEY = 'craftbuddy_preset_budget_version';
+const PRESET_BUDGET_VERSION = '2';
 const DISPLAY_DEFAULTS_RESET_VERSION_KEY =
   'craftbuddy_display_defaults_reset_version';
 const DISPLAY_DEFAULTS_RESET_VERSION = '1';
 
+/**
+ * The state count sets how good a plan is good enough, so a fast PC answers
+ * early. The time limit only catches slow PCs and very large rosters.
+ */
 export const SEARCH_PRESET_BUDGETS: Record<SearchPresetId, SearchPresetBudget> =
   {
     instant: {
       lookaheadDepth: 32,
-      searchTimeBudgetMs: 1000,
-      searchMaxNodes: 400000,
+      searchTimeBudgetMs: 300,
+      searchMaxNodes: 1000,
       searchBeamWidth: 5,
     },
     fast: {
       lookaheadDepth: 48,
-      searchTimeBudgetMs: 2000,
-      searchMaxNodes: 1000000,
+      searchTimeBudgetMs: 700,
+      searchMaxNodes: 2000,
       searchBeamWidth: 5,
     },
     balanced: {
       lookaheadDepth: 64,
-      searchTimeBudgetMs: 4500,
-      searchMaxNodes: 2000000,
+      searchTimeBudgetMs: 1500,
+      searchMaxNodes: 4000,
       searchBeamWidth: 5,
     },
     high_accuracy: {
       lookaheadDepth: 80,
-      searchTimeBudgetMs: 8000,
-      searchMaxNodes: 3500000,
-      searchBeamWidth: 9,
+      searchTimeBudgetMs: 3500,
+      searchMaxNodes: 10000,
+      searchBeamWidth: 7,
     },
     max: {
       lookaheadDepth: 96,
-      searchTimeBudgetMs: 10000,
-      searchMaxNodes: 5000000,
-      searchBeamWidth: 12,
+      searchTimeBudgetMs: 8000,
+      searchMaxNodes: 40000,
+      searchBeamWidth: 9,
     },
   };
+
+/** More than the longest time limit lets any PC reach. */
+export const SEARCH_MAX_NODES_LIMIT = 200000;
 
 /**
  * Upper bound for both ambition band settings. The band ladder compounds by
@@ -203,6 +222,8 @@ const DEFAULT_SETTINGS: CraftBuddySettings = {
   showExpectedFinalState: true,
   showOptimalRotation: true,
   searchThreads: 1,
+  skillRules: [],
+  keptBuffs: [],
   preferredAutoModePolicy: DEFAULT_AUTO_CRAFT_POLICY,
   uiTextScale: 1,
 };
@@ -254,10 +275,7 @@ function clampInteger(
   return Math.max(min, Math.min(max, Math.round(numeric)));
 }
 
-/**
- * Budgets the retired experimental engine used for each preset (6.x). A saved
- * exact match is moved to the same-named preset so it is not shown as custom.
- */
+/** Budgets the retired experimental engine used for each preset (6.x). */
 const RETIRED_EXPERIMENTAL_PRESET_BUDGETS: Record<
   SearchPresetId,
   SearchPresetBudget
@@ -294,21 +312,50 @@ const RETIRED_EXPERIMENTAL_PRESET_BUDGETS: Record<
   },
 };
 
-function migrateRetiredEngineBudget(
+/** Budgets behind the preset names up to 7.6. */
+const RETIRED_PRESET_BUDGETS: Record<SearchPresetId, SearchPresetBudget> = {
+  instant: {
+    lookaheadDepth: 32,
+    searchTimeBudgetMs: 1000,
+    searchMaxNodes: 400000,
+    searchBeamWidth: 5,
+  },
+  fast: {
+    lookaheadDepth: 48,
+    searchTimeBudgetMs: 2000,
+    searchMaxNodes: 1000000,
+    searchBeamWidth: 5,
+  },
+  balanced: {
+    lookaheadDepth: 64,
+    searchTimeBudgetMs: 4500,
+    searchMaxNodes: 2000000,
+    searchBeamWidth: 5,
+  },
+  high_accuracy: {
+    lookaheadDepth: 80,
+    searchTimeBudgetMs: 8000,
+    searchMaxNodes: 3500000,
+    searchBeamWidth: 9,
+  },
+  max: {
+    lookaheadDepth: 96,
+    searchTimeBudgetMs: 10000,
+    searchMaxNodes: 5000000,
+    searchBeamWidth: 12,
+  },
+};
+
+/** Move a saved exact match to today's preset of the same name. */
+function migratePresetBudget(
   settings: StoredCraftBuddySettings,
+  retired: Record<SearchPresetId, SearchPresetBudget>,
 ): StoredCraftBuddySettings {
-  if (settings.optimizerEngine !== 'experimental') return settings;
-  const presetId = (
-    Object.keys(RETIRED_EXPERIMENTAL_PRESET_BUDGETS) as SearchPresetId[]
-  ).find((id) => {
-    const budget = RETIRED_EXPERIMENTAL_PRESET_BUDGETS[id];
-    return (
-      settings.lookaheadDepth === budget.lookaheadDepth &&
-      settings.searchTimeBudgetMs === budget.searchTimeBudgetMs &&
-      settings.searchMaxNodes === budget.searchMaxNodes &&
-      settings.searchBeamWidth === budget.searchBeamWidth
-    );
-  });
+  const presetId = (Object.keys(retired) as SearchPresetId[]).find((id) =>
+    (Object.keys(retired[id]) as (keyof SearchPresetBudget)[]).every(
+      (key) => settings[key] === retired[id][key],
+    ),
+  );
   return presetId
     ? { ...settings, ...SEARCH_PRESET_BUDGETS[presetId] }
     : settings;
@@ -317,7 +364,11 @@ function migrateRetiredEngineBudget(
 function normalizeSettings(
   storedSettings: StoredCraftBuddySettings,
 ): CraftBuddySettings {
-  const settings = { ...migrateRetiredEngineBudget(storedSettings) };
+  const settings = {
+    ...(storedSettings.optimizerEngine === 'experimental'
+      ? migratePresetBudget(storedSettings, RETIRED_EXPERIMENTAL_PRESET_BUDGETS)
+      : storedSettings),
+  };
   delete settings.optimizerEngine;
   const searchGoalPriorityBias =
     settings.searchGoalPriorityBias !== undefined
@@ -347,7 +398,7 @@ function normalizeSettings(
     searchMaxNodes: clampInteger(
       settings.searchMaxNodes,
       1000,
-      5000000,
+      SEARCH_MAX_NODES_LIMIT,
       DEFAULT_SETTINGS.searchMaxNodes,
     ),
     searchBeamWidth: clampInteger(
@@ -376,6 +427,8 @@ function normalizeSettings(
       DEFAULT_SETTINGS.completionBandCeiling,
     ),
     searchThreads: normalizeSearchThreadCount(settings.searchThreads),
+    skillRules: normalizeSkillRules(settings.skillRules),
+    keptBuffs: normalizeKeptBuffs(settings.keptBuffs),
     preferredAutoModePolicy: normalizeAutoCraftPolicy(
       settings.preferredAutoModePolicy,
       DEFAULT_SETTINGS.preferredAutoModePolicy,
@@ -419,10 +472,20 @@ export function loadSettings(): CraftBuddySettings {
   try {
     let settingsChanged = false;
     const stored = storage?.getItem(STORAGE_KEY);
+    // Once only, so the old numbers stay available as a custom budget.
+    const needsPresetMigration =
+      storage?.getItem(PRESET_BUDGET_VERSION_KEY) !== PRESET_BUDGET_VERSION;
+    if (needsPresetMigration) {
+      settingsChanged = true;
+      storage?.setItem(PRESET_BUDGET_VERSION_KEY, PRESET_BUDGET_VERSION);
+    }
     if (stored) {
-      const parsed: StoredCraftBuddySettings = JSON.parse(stored);
+      let parsed: StoredCraftBuddySettings = JSON.parse(stored);
+      if (needsPresetMigration) {
+        parsed = migratePresetBudget(parsed, RETIRED_PRESET_BUDGETS);
+      }
       currentSettings = normalizeSettings(parsed);
-      settingsChanged = Object.prototype.hasOwnProperty.call(
+      settingsChanged ||= Object.prototype.hasOwnProperty.call(
         parsed,
         'optimizerEngine',
       );
@@ -499,6 +562,7 @@ export function resetSettings(): CraftBuddySettings {
   try {
     storage?.removeItem(STORAGE_KEY);
     storage?.removeItem(SEARCH_DEFAULTS_RESET_VERSION_KEY);
+    storage?.removeItem(PRESET_BUDGET_VERSION_KEY);
     storage?.removeItem(DISPLAY_DEFAULTS_RESET_VERSION_KEY);
   } catch (e) {
     // Ignore
@@ -519,6 +583,7 @@ export function getSearchConfig(): {
   perfectionBandGoal: number;
   completionBandCeiling: number;
   transpositionCache?: import('../optimizer/crossStepCache').TranspositionCache;
+  previousPlan?: readonly string[];
 } {
   return {
     timeBudgetMs: currentSettings.searchTimeBudgetMs,

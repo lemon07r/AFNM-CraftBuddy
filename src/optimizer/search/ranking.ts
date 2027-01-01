@@ -112,6 +112,46 @@ export function recomputeQualityRatings(
   }
 }
 
+/** Tie windows a finished line must win by before it overrules the search. */
+const FINISH_MARGIN = 10;
+
+/**
+ * Lead with the move whose finished line scores best.
+ *
+ * The preference for moves that cannot end the craft early guards against an
+ * unknown future. It is only overruled once every safe contender was played out
+ * exhaustively, because a narrow probe underrates a long safe line. Finished
+ * scores average over success rolls, so they never justify risking the craft on
+ * one. Moves without a finished line keep their place.
+ */
+export function promoteBestFinisher(
+  ranked: SkillRecommendation[],
+  tieWindow: number,
+): void {
+  const incumbent = ranked[0]?.finishScore;
+  if (incumbent === undefined) return;
+  const isUnsafe = (entry: SkillRecommendation): boolean =>
+    entry.yieldsToSafeAlternative === true;
+  const mustStaySafe =
+    !isUnsafe(ranked[0]) &&
+    ranked.some((entry) => !isUnsafe(entry) && !entry.finishExact);
+  let winner = ranked[0];
+  for (const entry of ranked) {
+    if (
+      !(mustStaySafe && isUnsafe(entry)) &&
+      !(entry.failureEndsCraft && !ranked[0].failureEndsCraft) &&
+      entry.finishScore !== undefined &&
+      entry.finishScore > incumbent + tieWindow * FINISH_MARGIN &&
+      entry.finishScore > winner.finishScore!
+    )
+      winner = entry;
+  }
+  if (winner === ranked[0]) return;
+  ranked.splice(ranked.indexOf(winner), 1);
+  ranked.unshift(winner);
+  winner.qualityRating = 100;
+}
+
 function rankRecommendations(
   scored: SkillRecommendation[],
   scoreTieWindow: number = 0,

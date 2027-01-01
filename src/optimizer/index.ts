@@ -26,6 +26,7 @@ export {
   applySkill,
   canApplySkill,
   getAvailableSkills,
+  getGrantedBuffs,
   techniqueDisplayName,
   calculateSkillGains,
   isTerminalState,
@@ -36,6 +37,8 @@ export {
   getBuffDiscordantConditions,
   setNativeCanUseActionProvider,
 } from './skills';
+export { explainPlayRules } from './playRules';
+export type { PlayRules, PlayRuleNotice } from './playRules';
 export type {
   SkillDefinition,
   SkillGains,
@@ -154,6 +157,7 @@ export type {
 export {
   evaluateScaling,
   calculateExpectedCritMultiplier,
+  DEFAULT_CRIT_CONVERSION,
   getConditionEffects,
   getBonusAndChance,
   parseRecipeConditionEffects,
@@ -161,6 +165,7 @@ export {
 } from './gameTypes';
 export type {
   CraftingCondition,
+  CritConversion,
   TechniqueType,
   RecipeConditionEffectType,
   HarmonyType,

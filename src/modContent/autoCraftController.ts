@@ -166,7 +166,7 @@ type ResolvedActionPlan =
   | {
       kind: 'wait';
       phase: Extract<AutoCraftPhase, 'armed'>;
-      tone: Extract<AutoCraftTone, 'neutral' | 'active'>;
+      tone: Extract<AutoCraftTone, 'neutral' | 'active' | 'warning'>;
       title: string;
       detail: string;
     };
@@ -222,6 +222,19 @@ function resolveActionPlan(
       title: 'Craft will auto-finish',
       detail:
         'The craft has reached the point where the game resolves it automatically, so auto mode stopped instead of spending another turn.',
+    };
+  }
+
+  const heldBack = snapshot.result.ruleNotices?.find(
+    ({ kind }) => kind === 'blocked',
+  );
+  if (heldBack) {
+    return {
+      kind: 'wait',
+      phase: 'armed',
+      tone: 'warning',
+      title: 'Auto mode paused',
+      detail: `Your skill limits leave no useful move. Allow ${heldBack.labels.join(' or ')} in settings, or act yourself to continue.`,
     };
   }
 

@@ -24,6 +24,7 @@ import {
 } from '@mui/icons-material';
 import {
   AMBITION_BAND_MAX,
+  SEARCH_MAX_NODES_LIMIT,
   SEARCH_PRESET_BUDGETS,
   UI_TEXT_SCALES,
   getSettings,
@@ -63,6 +64,8 @@ import {
   focusRing,
 } from './theme';
 import { ChoiceGroup } from './components/ChoiceGroup';
+import { PlayRulesSection } from './PlayRulesSection';
+import type { PlayRuleCatalog } from '../settings/playRules';
 
 interface SettingsPanelProps {
   onSettingsChange?: (settings: CraftBuddySettings) => void;
@@ -70,6 +73,8 @@ interface SettingsPanelProps {
   onSearchSettingsChange?: (settings: CraftBuddySettings) => void;
   version?: string;
   safetyControl?: React.ReactNode;
+  /** Skills and buffs of the current craft; absent outside one. */
+  playRuleCatalog?: PlayRuleCatalog;
 }
 
 const PRESETS: ReadonlyArray<{ id: SearchPresetId; label: string }> = [
@@ -94,7 +99,9 @@ type SearchSettingKey =
   | 'perfectionBandGoal'
   | 'completionBandCeiling'
   | 'overcraftAmbition'
-  | 'searchThreads';
+  | 'searchThreads'
+  | 'skillRules'
+  | 'keptBuffs';
 const SEARCH_SETTINGS: SearchSettingKey[] = [
   'lookaheadDepth',
   'searchTimeBudgetMs',
@@ -105,6 +112,8 @@ const SEARCH_SETTINGS: SearchSettingKey[] = [
   'completionBandCeiling',
   'overcraftAmbition',
   'searchThreads',
+  'skillRules',
+  'keptBuffs',
 ];
 
 const SliderSetting = memo(function SliderSetting({
@@ -328,6 +337,7 @@ export function SettingsBody({
   onSettingsChange,
   onSearchSettingsChange,
   version,
+  playRuleCatalog,
 }: SettingsPanelProps) {
   const settings = useSyncExternalStore(
     subscribeSettings,
@@ -478,6 +488,14 @@ export function SettingsBody({
         />
       </SectionCard>
 
+      <SectionCard title="Skill rules" subtitle="Saved for every craft.">
+        <PlayRulesSection
+          settings={settings}
+          catalog={playRuleCatalog}
+          onChange={commit}
+        />
+      </SectionCard>
+
       <SectionCard
         title="Appearance"
         subtitle="Text size applies to the panel, this dialog and tooltips."
@@ -598,7 +616,7 @@ export function SettingsBody({
             tooltip="Maximum craft states the search can examine."
             draftValue={settings.searchMaxNodes}
             min={1000}
-            max={5000000}
+            max={SEARCH_MAX_NODES_LIMIT}
             step={1000}
             format={(value) => value.toLocaleString()}
             onCommit={(value) => handleSliderCommit('searchMaxNodes', value)}

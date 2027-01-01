@@ -1,6 +1,11 @@
 /** Pure settings and score-context signatures used by recommendation caching. */
-import type { OptimizerConfig, SearchConfig } from '../optimizer';
+import type {
+  CraftingState,
+  OptimizerConfig,
+  SearchConfig,
+} from '../optimizer';
 import type { CraftBuddySettings } from '../settings';
+import { playRulesSignature } from '../settings/playRules';
 import { serializeCanonicalValue } from './craftStateSignature';
 
 export type LastSearchSettings = Pick<
@@ -13,7 +18,7 @@ export type LastSearchSettings = Pick<
   | 'overcraftAmbition'
   | 'perfectionBandGoal'
   | 'completionBandCeiling'
->;
+> & { playRules: string };
 
 export function snapshotSearchSettings(
   settings: CraftBuddySettings,
@@ -27,6 +32,7 @@ export function snapshotSearchSettings(
     overcraftAmbition: settings.overcraftAmbition,
     perfectionBandGoal: settings.perfectionBandGoal,
     completionBandCeiling: settings.completionBandCeiling,
+    playRules: playRulesSignature(settings),
   };
 }
 
@@ -39,6 +45,29 @@ export function areSearchSettingsStale(
   return (Object.keys(current) as (keyof LastSearchSettings)[]).some(
     (key) => current[key] !== previous[key],
   );
+}
+
+/** The line behind the last recommendation and the state it was made for. */
+export interface CraftPlan {
+  stateKey: string;
+  moves: readonly string[];
+}
+
+export function craftPlanStateKey(state: CraftingState): string {
+  return `${state.getCacheKey()}:${state.completion}:${state.perfection}`;
+}
+
+/**
+ * What is left of the plan: all of it until the craft state has moved on. Call
+ * it on every turn, so a turn whose search never finished still uses up a move.
+ */
+export function continueCraftPlan(
+  plan: CraftPlan | null,
+  state: CraftingState,
+): CraftPlan | null {
+  const stateKey = craftPlanStateKey(state);
+  if (!plan || plan.stateKey === stateKey) return plan;
+  return { stateKey, moves: plan.moves.slice(1) };
 }
 
 /** Budget fields change exploration, not the meaning of a cached score. */
@@ -73,6 +102,8 @@ export function buildCrossStepCacheScope(
       config.baseQiBoost ?? 0,
       config.resistance ?? 0,
       config.charismaMultiplier ?? 1,
+      config.critConversion?.perExcessChance ?? null,
+      config.critConversion?.perExcessOvercrit ?? null,
     ],
     flags: [
       config.isSublimeCraft === true,
@@ -89,6 +120,10 @@ export function buildCrossStepCacheScope(
     roster: (config.skills ?? [])
       .map(({ nativeTechnique: _native, icon: _icon, ...skill }) => skill)
       .sort((a, b) => a.key.localeCompare(b.key)),
+    rules: [
+      [...(config.playRules?.openerKeys ?? [])].sort(),
+      [...(config.playRules?.upkeepBuffKeys ?? [])].sort(),
+    ],
     scoring: [
       searchConfig.goalPriorityBias,
       searchConfig.overcraftAmbition !== false,

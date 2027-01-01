@@ -64,7 +64,7 @@ describe('settings search budget', () => {
     logSpy.mockRestore();
   });
 
-  it('keeps the legacy fast preset as the default search budget', () => {
+  it('uses the fast preset as the default search budget', () => {
     expect(DEFAULT_SETTINGS.lookaheadDepth).toBe(
       SEARCH_PRESET_BUDGETS.fast.lookaheadDepth,
     );
@@ -157,11 +157,55 @@ describe('settings search budget', () => {
     },
   );
 
+  it.each([
+    ['instant', 32, 1000, 400000, 5],
+    ['fast', 48, 2000, 1000000, 5],
+    ['balanced', 64, 4500, 2000000, 5],
+    ['high_accuracy', 80, 8000, 3500000, 9],
+    ['max', 96, 10000, 5000000, 12],
+  ] as const)(
+    'moves a saved %s budget from 7.6 to the retuned preset once',
+    (
+      presetId,
+      lookaheadDepth,
+      searchTimeBudgetMs,
+      searchMaxNodes,
+      searchBeamWidth,
+    ) => {
+      const saved = {
+        lookaheadDepth,
+        searchTimeBudgetMs,
+        searchMaxNodes,
+        searchBeamWidth,
+      };
+      delete storageData['craftbuddy_preset_budget_version'];
+      storageData['craftbuddy_settings'] = JSON.stringify({
+        ...saved,
+        searchGoalPriorityBias: 50,
+      });
+      storageData[SEARCH_DEFAULTS_RESET_VERSION_KEY] =
+        SEARCH_DEFAULTS_RESET_VERSION;
+      storageData[DISPLAY_DEFAULTS_RESET_VERSION_KEY] =
+        DISPLAY_DEFAULTS_RESET_VERSION;
+
+      const moved = {
+        ...SEARCH_PRESET_BUDGETS[presetId],
+        searchGoalPriorityBias: 50,
+      };
+      expect(loadSettings()).toMatchObject(moved);
+      expect(loadSettings()).toMatchObject(moved);
+
+      const chosenAgain = { ...saved, searchMaxNodes: 200000 };
+      saveSettings(chosenAgain);
+      expect(loadSettings()).toMatchObject(chosenAgain);
+    },
+  );
+
   it('keeps a custom experimental budget as saved', () => {
     const custom = {
       lookaheadDepth: 40,
       searchTimeBudgetMs: 2250,
-      searchMaxNodes: 800000,
+      searchMaxNodes: 80000,
       searchBeamWidth: 5,
     };
     storageData['craftbuddy_settings'] = JSON.stringify({
@@ -212,9 +256,9 @@ describe('settings search budget', () => {
     expect(getSearchConfig().timeBudgetMs).toBe(100);
   });
 
-  it('clamps search max nodes to 1000-5000000', () => {
+  it('clamps search max nodes to 1000-200000', () => {
     saveSettings({ searchMaxNodes: 10000000 });
-    expect(getSearchConfig().maxNodes).toBe(5000000);
+    expect(getSearchConfig().maxNodes).toBe(200000);
 
     saveSettings({ searchMaxNodes: 100 });
     expect(getSearchConfig().maxNodes).toBe(1000);
@@ -244,7 +288,7 @@ describe('settings search budget', () => {
     },
   );
 
-  it('resets stored search budgets to the legacy fast preset once while preserving display prefs', () => {
+  it('resets stored search budgets to the fast preset once while preserving display prefs', () => {
     saveSettings({
       compactMode: true,
       maxAlternatives: 1,
@@ -274,7 +318,7 @@ describe('settings search budget', () => {
     saveSettings({
       lookaheadDepth: 96,
       searchTimeBudgetMs: 10000,
-      searchMaxNodes: 5000000,
+      searchMaxNodes: 200000,
       searchBeamWidth: 12,
       searchGoalPriorityBias: SEARCH_GOAL_PRIORITY_BIAS_MAX,
     });
@@ -282,7 +326,7 @@ describe('settings search budget', () => {
     const reloaded = loadSettings();
     expect(reloaded.lookaheadDepth).toBe(96);
     expect(reloaded.searchTimeBudgetMs).toBe(10000);
-    expect(reloaded.searchMaxNodes).toBe(5000000);
+    expect(reloaded.searchMaxNodes).toBe(200000);
     expect(reloaded.searchBeamWidth).toBe(12);
     expect(reloaded.searchGoalPriorityBias).toBe(SEARCH_GOAL_PRIORITY_BIAS_MAX);
   });

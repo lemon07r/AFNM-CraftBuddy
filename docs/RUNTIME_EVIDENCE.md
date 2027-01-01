@@ -2,7 +2,7 @@
 
 ## Current state
 
-The modelled game build is AFNM **0.7.23-c7ce6be** (`afnm-types` 0.7.23). This is static source evidence, not a live-client test. The [mechanics contract](MECHANICS_PARITY.md) describes where CraftBuddy matches or approximates it.
+The modelled game build is AFNM **0.7.27-4a77660** (`afnm-types` 0.7.27). This is static source evidence, not a live-client test. The [mechanics contract](MECHANICS_PARITY.md) describes where CraftBuddy matches or approximates it.
 
 ```bash
 bun run runtime:oracle
@@ -10,7 +10,7 @@ bun run runtime:extract
 bun run runtime:grep -- 'Turbid Qi|disableAtMaxStacks|consumedPills'
 ```
 
-The current extraction key is `2041467513-1796072486952` under `tmp/installed-game-runtime/`. **G** is `dist-electron/Game.js` in that extraction. `G@` citations are zero-based JavaScript string offsets (minified symbols and positions move between builds). Readable source citations are relative to the reference copy `non-minified-code-v0_7_20/`; the installed bundle wins on differences. Section numbers retained below are used by tests and benchmark contracts.
+The current extraction key is `2657235904-1798707376907` under `tmp/installed-game-runtime/`. Sections 1–23 cite the 0.7.23 extraction `2041467513-1796072486952`; section 24 cites the current one. **G** is `dist-electron/Game.js` in that extraction. `G@` citations are zero-based JavaScript string offsets (minified symbols and positions move between builds). Readable source citations are relative to the reference copy `non-minified-code-v0_7_20/`; the installed bundle wins on differences. Section numbers retained below are used by tests and benchmark contracts.
 
 ## 1. Native auto-use
 
@@ -61,7 +61,7 @@ Charge size is fixed at `max(1, starting raw maxpool * 0.1)`. Reported Qi paymen
 ## 20. Effect and stat contracts
 
 - **Interceptors and crit:** technique scope handles technique/mastery effects; resource scope handles bar, stability, max-stability, Qi and toxicity applications. Positive held owners only, first matching interceptor per owner, floor each multiplication, guard re-entry. Stock Han prevents a bounded number of stability losses through its resource interceptor; Su modifies eligible technique bar effects. Positive bars, including buff/item applications, can crit before boost. The native overcrit helper rolls RNG; search uses an expectation, not the helper. Readable appliers: `store/slices/crafting/craftingEffects.ts:40–141,240–442,604–701`; original 0.7.20 bundle: interceptor `Game.js` character 6521852, crit roll 6508912, Han 13472851.
-- **Harmony:** Decree scores every applied bar change and seeds from current bars; focus can flip during the turn (`harmony/eccentricDecree.tsx:64–174`). Forge heat band buffs are derived, and the prior band survives heat 1; avoid folding live band stats twice. Harmony buffs add contributions off the base stat, not the buffed total (original 0.7.20 `Game.js` chars 6494337,5400290). Reaction cost reductions use the normal channels.
+- **Harmony:** Decree focus: see [§24](#24-afnm-0727-changes). Forge heat band buffs are derived, and the prior band survives heat 1; avoid folding live band stats twice. Harmony buffs add contributions off the base stat, not the buffed total (original 0.7.20 `Game.js` chars 6494337,5400290). Reaction cost reductions use the normal channels.
 - **Other folds:** Completion Bonus contributes +10 `perfectionBoost` per stack (`store/slices/crafting/turnHandling.ts:281–304`). Illume Crucible's seal forces decay and blocks max-stability restoration (`store/slices/crafting/craftingEffects.ts:145–223`, `store/slices/crafting/turnHandling.ts:213–236`).
 
 ## 22. Realm and cap gates
@@ -84,3 +84,15 @@ These correct the local model; they do not imply the game first introduced the b
 | The HUD changes `X/Y` denominators to the next threshold (capped by the finish flat); its stability denominator is the decayed maximum. Neither rewrites Redux recipe targets. Stat fold precomputes `maxpool` for the two bar boosts and positive-stack `successChanceBonus` for dependent stats; preserve the signed base success bonus. | `G@18901000`, `G@8618570`; `screens/crafting/CraftingScreen.tsx:945–948` |
 
 Production search uses an analytical distribution, not the native random next-condition helper (`store/slices/crafting/turnHandling.ts:83–153`). Its search and worker changes are documented in [Optimizer design](OPTIMIZER_DESIGN.md#search-and-ordering), not game mechanics.
+
+## 24. AFNM 0.7.27 changes
+
+Offsets are in the 0.7.27 extraction.
+
+| Finding | Runtime evidence |
+| --- | --- |
+| Crit chance above 100 adds 1.5 points of crit multiplier each, and overcrit above 90 adds 2.5 (earlier builds: 3 and 5). The ratio is probed once through the public `utils.calculateCraftingOvercrit`. | `G@9130825` |
+| Completion effects can set `canCrit: false`, as Converging Jade Cauldron does. They take no crit, from a technique or a buff. Perfection effects have no such flag. | `G@7196532` |
+| Eccentric Decree compares the bars with `actionStartCompletion` and `actionStartPerfection` after the whole action, so focus flips at most once per action. | `G@9183803`, `G@9185024` |
+| A technique played from the action bar is followed by `month/recordCraftingActionUsed` with its name. Auto mode's direct dispatch sends it too. | `G@8851990` |
+| In tournament crafts the Perfection cap is unbounded (`Infinity`). Search uses a finite cap 30 bands up. | `maxPerfection.flat` at runtime |

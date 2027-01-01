@@ -13,6 +13,7 @@ import {
   convertGameTechniques,
   extractBuffInfo,
   extractCapCandidate,
+  unboundedCap,
   findPositiveGameNumber,
   normalizeChance,
   normalizeConditionKey,
@@ -35,6 +36,11 @@ import {
   getPathValue,
   normalizeBuffKey,
 } from '../modContent/modApiProviders';
+import {
+  buildOutcomeBands,
+  classifyOutcome,
+  computeOvercraftExtras,
+} from '../optimizer/outcome';
 import { integrationDiagnostics } from '../modContent/craftSession';
 import type { CraftingBuff, CraftingTechnique } from 'afnm-types';
 
@@ -206,6 +212,30 @@ describe('craftStateExtraction: cap candidates', () => {
       extractCapCandidate({ completion: 0 }, ['completion']),
     ).toBeUndefined();
     expect(extractCapCandidate(undefined, ['completion'])).toBeUndefined();
+  });
+
+  it('keeps extra Perfection bands worth pursuing when the game sets no cap', () => {
+    const extraBands = (maxPerfectionCap: number | undefined): number => {
+      const bands = buildOutcomeBands({
+        targetCompletion: 1000,
+        targetPerfection: 1000,
+        isSublimeCraft: true,
+        maxPerfectionCap,
+      });
+      return computeOvercraftExtras(
+        classifyOutcome(
+          { completion: 2300, perfection: 10000, stability: 10 },
+          bands,
+        ),
+        bands,
+        { fractional: false },
+      ).perfectionBands;
+    };
+    expect(extraBands(undefined)).toBe(0);
+    expect(extraBands(unboundedCap(1000))).toBeGreaterThan(2);
+    expect(JSON.parse(JSON.stringify(unboundedCap(1000)))).toBe(
+      unboundedCap(1000),
+    );
   });
 });
 

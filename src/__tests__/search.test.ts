@@ -3312,32 +3312,22 @@ describe('tutorial regression scenarios', () => {
     const forcefulStabilize = allRecommendations.find(
       (recommendation) => recommendation.skill.key === 'forceful_stabilize',
     );
-    const invasiveRefine = allRecommendations.find(
-      (recommendation) => recommendation.skill.key === 'invasive_refine',
-    );
 
     expect(result.recommendation).not.toBeNull();
-    // With real 2-band sublime goals the remaining work still needs several
-    // turns while stability sits at 31. Stabilize-first then progress is a
-    // valid multi-turn line; the old refine-first expectation came from the
-    // inflated 17× multiplier goal model. Lock the meaningful behaviour:
-    // stay alive and keep progress in the plan.
-    expect([
-      'forceful_stabilize',
-      'invasive_refine',
-      'invasive_fusion',
-    ]).toContain(result.recommendation!.skill.key);
-    expect(forcefulStabilize).toBeDefined();
-    expect(forcefulStabilize!.immediateGains.stability).toBe(24);
-    expect(invasiveRefine).toBeDefined();
-    expect(result.expectedFinalState).toBeDefined();
-    expect(result.expectedFinalState!.stability).toBeGreaterThan(0);
-    expect(result.expectedFinalState!.perfection).toBeGreaterThan(
-      input.state.perfection,
+    // Several openings work. The plan has to survive the first move and take
+    // both bars past the two sublime bands.
+    const sublimeGoal = bandThreshold(
+      input.targetCompletion,
+      TIER_REQUIREMENTS.sublime.completion,
     );
-    // Progress toward the binding bar must appear early in the rotation.
-    const rotation = result.optimalRotation ?? [];
-    expect(rotation.some((name) => /refine|fusion/i.test(name))).toBe(true);
+    expect(result.recommendation!.endsCraft).not.toBe(true);
+    expect(forcefulStabilize!.immediateGains.stability).toBe(24);
+    expect(result.expectedFinalState!.completion).toBeGreaterThanOrEqual(
+      sublimeGoal,
+    );
+    expect(result.expectedFinalState!.perfection).toBeGreaterThanOrEqual(
+      sublimeGoal,
+    );
   });
 });
 
@@ -4438,6 +4428,8 @@ describe('condition timeline modeling', () => {
         rootSkillKeys: [rootKey],
         timeBudgetMs: FIXED_WORK_CLOCK_MS,
         maxNodes: 10000,
+        // Played out, the rotation would run past the horizon under test.
+        finishProbeRoots: 0,
       });
       expect(result.searchMetrics?.depthReached).toBe(2);
       expect(result.recommendation?.skill.key).toBe(rootKey);
@@ -5610,16 +5602,10 @@ describe('optimizer replay regressions', () => {
     );
 
     expect(result.recommendation).not.toBeNull();
-    // docs/RUNTIME_EVIDENCE.md §19: Gentle Stabilize repays overdraft before
-    // cleanup (7 - 9 + 6.25 -> 4), enabling a longer line. Focus -> First Peak
-    // instead ends at 37,115 perfection (7 - 27 -> 0).
-    expect(result.recommendation!.skill.key).toBe('gentle_stabilize');
-    // Additive harmony stats plus entity-frame buff crits carry the 400-node
-    // line through to the craft end above 45,617 perfection at stability 0.
-    expect(result.optimalRotation?.[0]).toBe('Gentle Stabilize');
-    expect(result.optimalRotation?.[result.optimalRotation.length - 1]).toBe(
-      'Golden Path: First Peak',
-    );
+    // Several openings lead to long lines, so the outcome is pinned rather than
+    // the move: the craft continues and is played to its end, well above the
+    // 37,115 perfection of cashing in with First Peak.
+    expect(result.recommendation!.endsCraft).not.toBe(true);
     expect(result.expectedFinalState?.stability).toBe(0);
     expect(result.expectedFinalState?.perfection ?? 0).toBeGreaterThan(45617);
 
@@ -5726,7 +5712,13 @@ describe('optimizer replay regressions', () => {
       stableSearchConfig,
     );
     expect(next.recommendation).not.toBeNull();
-    expect(next.recommendation!.skill.type).not.toBe('stabilize');
+    // Recovering Stability is fine as long as none of it is lost to the cap.
+    const pick = next.recommendation!.skill;
+    if (pick.type === 'stabilize') {
+      expect(pick.stabilityGain - pick.stabilityCost).toBeLessThanOrEqual(
+        nextState!.initialMaxStability - nextState!.stability,
+      );
+    }
   });
 
   it('replays the premature-finish proc-floor snapshot and keeps proc-dependent refine behind safe stabilization', () => {
@@ -6337,9 +6329,9 @@ describe('survivability regression lock', () => {
 
     expect(result.recommendation).not.toBeNull();
     expect(result.recommendation!.skill.key).toBe('surv_reg_stabilize');
-    // After stabilizing, the projected line should still be alive and advancing.
+    // The projected line reaches the target that dying now would miss.
     expect(result.expectedFinalState).toBeDefined();
-    expect(result.expectedFinalState!.stability).toBeGreaterThan(0);
+    expect(result.expectedFinalState!.completion).toBeGreaterThanOrEqual(100);
     expect(result.optimalRotation?.[0]).toBe('Forceful Stabilize');
   });
 

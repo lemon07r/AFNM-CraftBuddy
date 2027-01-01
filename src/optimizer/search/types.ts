@@ -65,6 +65,8 @@ export interface SkillRecommendation {
   endsCraft?: boolean;
   /** Whether the line depends on probabilistic survival rather than a guaranteed floor. */
   requiresProbabilisticSurvival?: boolean;
+  /** Whether a failed success roll ends the craft. */
+  failureEndsCraft?: boolean;
   /** Whether a viable guaranteed-safe line should outrank this one regardless of score. */
   yieldsToSafeAlternative?: boolean;
   /** Whether this action certainly ends the craft without meeting the base target. */
@@ -76,6 +78,10 @@ export interface SkillRecommendation {
    * of wasted.
    */
   setupFor?: SetupForHint;
+  /** Score of the best finished line found behind this move, when probed. */
+  finishScore?: number;
+  /** The finish probe dropped no line behind this move, so its score is final. */
+  finishExact?: boolean;
 }
 
 /** Why an action is worth taking even though its own gains look weak. */
@@ -176,6 +182,8 @@ export interface SearchResult {
     targetsMet?: boolean;
     outcomeProjection?: OutcomeProjection;
   };
+  /** Where the player's own rules cost something this turn. */
+  ruleNotices?: import('../playRules').PlayRuleNotice[];
   /** Search performance metrics */
   searchMetrics?: {
     /** Cache-miss frontier nodes that were actually expanded. */
@@ -183,6 +191,8 @@ export interface SearchResult {
     cacheHits: number;
     /** Hits served from the shared cross-step table (completed passes from earlier steps of this craft scope). */
     crossStepHits?: number;
+    /** Widest completed finish probe, and the score gap it treats as a tie. */
+    finishProbe?: { width: number; tieWindow: number };
     timeTakenMs: number;
     /** Deepest fully completed frontier kept for the returned result set. */
     depthReached: number;
@@ -281,6 +291,16 @@ export interface SearchConfig {
    */
   rootSkillKeys?: readonly string[];
   /**
+   * How many contending root moves are played to the end of the craft after
+   * deepening. 0 or 1 disables the probe and gives deepening the full budget.
+   */
+  finishProbeRoots: number;
+  /**
+   * Skill names left over from the last turn's plan. Playing them out again
+   * keeps a good plan until a better one is found.
+   */
+  previousPlan?: readonly string[];
+  /**
    * Cooperative cancellation polled alongside the budget checks. Not
    * serializable: set by an in-process wrapper (search worker), never sent
    * across the wire.
@@ -326,6 +346,9 @@ interface SearchMoveCandidate {
   immediateProgress: number;
   requiresProbabilisticSurvival: boolean;
   unsafeWithGuaranteedSafeAlternative?: boolean;
+  fatalTechniqueFailure?: boolean;
+  /** Kept buffs this move lets drop although another legal move holds them. */
+  upkeepMisses?: number;
 }
 
 // Structural aliases for the shared types; `CrossStepSearchCache` in

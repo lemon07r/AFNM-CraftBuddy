@@ -46,6 +46,7 @@ const CLICKABLE_SELECTORS = [
   '[class*="Button"]',
 ].join(', ');
 const EXECUTE_TECHNIQUE_ACTION_TYPE = 'crafting/executeTechnique';
+const RECORD_TECHNIQUE_USE_ACTION_TYPE = 'month/recordCraftingActionUsed';
 
 function normalizeText(value: string | undefined): string {
   return String(value || '')
@@ -126,6 +127,12 @@ function dispatchTechniqueAction(
   store.dispatch({
     type: EXECUTE_TECHNIQUE_ACTION_TYPE,
     payload,
+  });
+  // The native click records every use, and those counts weight which techniques
+  // attunement gems from cauldrons and flames roll for.
+  store.dispatch({
+    type: RECORD_TECHNIQUE_USE_ACTION_TYPE,
+    payload: payload.name,
   });
 
   return true;
@@ -545,10 +552,8 @@ function assertFreshCraftState(snapshot: AutoCraftRuntimeSnapshot): void {
  *   Dispatching `crafting/executeTechnique` straight to the store would skip the
  *   hook and silently drop the pills the player configured, so if the control
  *   cannot be found automation stops rather than bypassing it.
- * - With no loadout, the direct dispatch is behaviourally equivalent for the
- *   craft itself and far more precise than DOM matching, so it stays preferred.
- *   The only thing it misses is the `recordCraftingActionUsed` statistics
- *   dispatch, which does not affect the craft.
+ * - With no loadout, dispatching the technique and its use record is what the
+ *   native handler does, and far more precise than DOM matching.
  */
 function executeTechniqueLike(
   options: DomAutoCraftExecutorOptions,

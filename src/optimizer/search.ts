@@ -69,7 +69,7 @@ export {
 
 export { orderRecommendationsBySafety } from './search/safety';
 
-export { recomputeQualityRatings } from './search/ranking';
+export { promoteBestFinisher, recomputeQualityRatings } from './search/ranking';
 
 export { greedySearch } from './search/greedy';
 

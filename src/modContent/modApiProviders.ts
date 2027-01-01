@@ -14,6 +14,7 @@
  */
 
 import type { CraftingTechnique, KnownCraftingTechnique } from 'afnm-types';
+import { DEFAULT_CRIT_CONVERSION, type CritConversion } from '../optimizer';
 import { integrationDiagnostics } from './craftSession';
 
 export function normalizeBuffKey(name: string | undefined): string {
@@ -80,4 +81,51 @@ export function getModApiTechniqueFromKnownResolver():
   return resolver.bind(window.modAPI.utils) as (
     known: KnownCraftingTechnique | undefined,
   ) => CraftingTechnique;
+}
+
+let critConversionSource: unknown;
+let resolvedCritConversion: Readonly<CritConversion> = DEFAULT_CRIT_CONVERSION;
+
+/**
+ * Read the excess-crit conversion rates from the game's public crit helper.
+ *
+ * The helper rolls, so only guaranteed crits are probed: Crit Chance at
+ * or above 100% always crits, and dividing by `critCount` removes the Overcrit
+ * chain. Each helper is probed once; an unusable answer falls back to the
+ * 0.7.27 rates.
+ */
+export function getModApiCritConversion(): Readonly<CritConversion> {
+  const helper = (
+    window.modAPI?.utils as { calculateCraftingOvercrit?: unknown } | undefined
+  )?.calculateCraftingOvercrit;
+  if (helper === critConversionSource) return resolvedCritConversion;
+  critConversionSource = helper;
+  resolvedCritConversion = DEFAULT_CRIT_CONVERSION;
+  integrationDiagnostics.usingModApiOvercritHelper = false;
+  if (typeof helper !== 'function') return resolvedCritConversion;
+
+  const perCritMultiplier = (critChance: number, overcrit: number): number => {
+    const result = helper(critChance, 200, overcrit, 0, 0) as
+      | { multiplier?: unknown; critCount?: unknown }
+      | undefined;
+    return (Number(result?.multiplier) / Number(result?.critCount)) * 100;
+  };
+  const rate = (value: number): number => Math.round(value * 1e6) / 1e6;
+  try {
+    const conversion = {
+      perExcessChance: rate((perCritMultiplier(200, 0) - 200) / 100),
+      perExcessOvercrit: rate((perCritMultiplier(100, 190) - 200) / 100),
+    };
+    if (
+      Object.values(conversion).every(
+        (value) => Number.isFinite(value) && value >= 0,
+      )
+    ) {
+      resolvedCritConversion = conversion;
+      integrationDiagnostics.usingModApiOvercritHelper = true;
+    }
+  } catch (error) {
+    console.warn('[CraftBuddy] ModAPI crit helper probe failed:', error);
+  }
+  return resolvedCritConversion;
 }

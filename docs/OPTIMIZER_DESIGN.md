@@ -12,11 +12,13 @@ The TypeScript optimizer searches normalized hypothetical craft states, without 
 
 ## Search and ordering
 
-`findBestSkill` selects greedy or lookahead. Lookahead uses iterative deepening, adaptive beam width and transposition reuse. It retains the last completed pass and can exit early when the leading move stays stable with a clear margin. Candidate ordering evaluates legal post-states; the goal-unlock heuristic keeps enablers in the beam and exposes `setupFor` in the recommendation.
+`findBestSkill` selects greedy or lookahead. Lookahead uses iterative deepening, adaptive beam width and transposition reuse. It retains the last completed pass and can exit early when the leading move stays stable with a clear margin. After deepening, the **finish probe** spends the last 40% of the budget playing up to six contending first moves to the end of the craft, with a beam that widens from 1 to 16 lines. A depth-limited leaf has to guess what leftover Qi and Stability are worth; a finished line has already spent them. The best finished line leads only if it wins by ten tie windows, and a move that may end the craft early only overrules safe ones once every safe contender was played out exactly. A move whose failed success roll ends the craft never overrules one that cannot fail, because finished scores are averages. The beam drops lines another line beats on every resource, then keeps the best by payout plus leftover resources, by payout alone and by setup. What is left of the last plan is replayed each turn, so a good plan is kept until a better one turns up.
+
+Candidate ordering evaluates legal post-states; the goal-unlock heuristic keeps enablers in the beam and exposes `setupFor` in the recommendation.
 
 - Techniques consume depth; non-turn-consuming root items keep the same depth and condition. The default forecast window is three. Search uses analytical condition probabilities rather than the live RNG helper. Queue tails outside the remaining horizon do not branch; cache keys truncate the same suffix.
 - Node budgets count cache-miss expansions. The per-call table stores score and best move; the principal variation follows those moves, with a greedy fallback on misses. The cross-step table is scoped to targets, caps, stats, roster and score settings and publishes completed frontiers. A shifted condition queue limits reuse after a real turn.
-- Termination checks use node and wall-clock budgets. Reproducible comparisons need fixed nodes, a nonbinding clock and matching worker partitioning. Presets coordinate time, depth, nodes and beam; a wider beam can buy fewer completed turns at the same work.
+- Termination checks use node and wall-clock budgets. Reproducible comparisons need fixed nodes, a nonbinding clock and matching worker partitioning. In presets, the node count is the quality target and the time limit catches slow PCs and big rosters; a wider beam can buy fewer completed turns at the same work.
 
 ## Scoring and survival
 
@@ -27,6 +29,6 @@ The TypeScript optimizer searches normalized hypothetical craft states, without 
 
 ## Workers and results
 
-The inline worker loads via a blob URL. Workers revive plain data, keep local caches and partition root keys by stride. Results merge with survival precedence, score and key tie-breaks. Workers yield and check cancellation between depth passes; the client ignores stale epochs and settles superseded requests. An unavailable or failing worker falls back to synchronous search. Known limitation: partitions deepen independently, so with more than one thread the merge can compare root scores from different depths; the result reports the shallowest common depth.
+The inline worker loads via a blob URL. Workers revive plain data, keep local caches and partition root keys by stride. Results merge with survival precedence, score and key tie-breaks. Workers yield and check cancellation between depth passes; the client ignores stale epochs and settles superseded requests. An unavailable or failing worker falls back to synchronous search. Known limitation: partitions deepen independently, so with more than one thread the merge can compare root scores from different depths; the result reports the shallowest common depth. Finished lines do not have this problem and are compared across partitions.
 
 `SearchResult.outcomeProjection` carries tier, bars, binding bar and auto-finish. UI formats it rather than recomputing thresholds. Recommendations use simulated completion/perfection deltas to show triggered gains; stability shows the gain readout, not the survival floor. `expectedFinalState.projectedSuccessChance` describes the planned bars, not the next action's success roll. Older snapshots can lack a projection.

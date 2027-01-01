@@ -25,6 +25,7 @@ import {
   findBestSkill,
   createLookaheadSearchSession,
   orderRecommendationsBySafety,
+  promoteBestFinisher,
   recomputeQualityRatings,
   type LookaheadSearchSession,
   type CraftingConditionType,
@@ -355,9 +356,16 @@ export function mergePartitionedResults(
     compareMergedScores,
     (candidate) => candidate.yieldsToSafeAlternative === true,
   );
+  recomputeQualityRatings(merged);
+  const probes = partials.flatMap(
+    (partial) => partial.searchMetrics?.finishProbe ?? [],
+  );
+  promoteBestFinisher(
+    merged,
+    Math.max(0, ...probes.map(({ tieWindow }) => tieWindow)),
+  );
   const winningPartial =
     merged.length > 0 ? sourcePartials.get(merged[0]) : undefined;
-  recomputeQualityRatings(merged);
 
   const anyCandidates = merged.length > 0;
   const nodesExplored = partials.reduce(
@@ -413,6 +421,10 @@ export function mergePartitionedResults(
         ...partials.map((partial) => partial.searchMetrics?.timeTakenMs ?? 0),
       ),
       depthReached: commonDepth,
+      finishProbe:
+        probes.length > 0
+          ? probes.reduce((a, b) => (a.width <= b.width ? a : b))
+          : undefined,
     },
   };
 }

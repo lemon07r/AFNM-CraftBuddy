@@ -2,7 +2,7 @@
 
 A crafting assistant for **Ascend From Nine Mountains**. It reads your live craft, searches ahead and recommends the next technique, with optional auto-crafting.
 
-CraftBuddy **7.5.0**, built for AFNM **0.7.23-c7ce6be**. [What's changed](CHANGELOG.md).
+CraftBuddy **7.7.0**, built for AFNM **0.7.27-4a77660**. [What's changed](CHANGELOG.md).
 
 ![CraftBuddy Workshop preview](pictures/workshop_preview.png)
 
@@ -34,7 +34,8 @@ Open settings from the panel's gear icon or the game's mod options. Drag the hea
 
 ![CraftBuddy settings](pictures/settings.png)
 
-- **Fast** is the default. Presets set lookahead, time, node and branch budgets together. Instant uses the lowest budget; actual latency and reached depth vary. Background search is available.
+- **Fast** is the default, at up to 0.7 s per turn. Instant takes up to 0.3 s, Balanced 1.5 s, High accuracy 3.5 s and Max 8 s. A search also stops at a set number of states, so small crafts answer sooner.
+- **Skill rules** are saved for every craft. Set a skill to **Never**, or **Opener only** to block a recast while everything it grants is still active. **Keep active** asks plans to refresh a buff before it lapses, unless that would cost the craft its result. Auto mode pauses when your rules leave nothing to play.
 - **Prefer perfection or completion** biases search without changing tier gates. **Aim for extra bands** rewards progress after the tier is secured; set a **Perfection band goal** or **Completion band ceiling** to adjust that ambition. Sublime needs two bands per bar, about 230% of the recipe target.
 - **Appearance** controls text size and spacing. **Panel content** controls forecast and plan visibility and how many alternatives appear.
 

@@ -114,7 +114,7 @@ function collectExpressionGatesFromBuff(buff: BuffDefinition): string[] {
 interface GoalUnlockIndexEntry {
   skill: SkillDefinition;
   eqns: string[];
-  requirement?: { buffName: string; amount: number };
+  requirements: { buffName: string; amount: number }[];
 }
 
 const goalUnlockIndexCache = new WeakMap<
@@ -137,11 +137,17 @@ function getGoalUnlockIndex(
         eqns.push(eqn);
       }
     }
-    if (eqns.length > 0 || skill.buffRequirement) {
+    const requirements = skill.buffRequirement ? [skill.buffRequirement] : [];
+    // Spending stacks needs them in hand just as much as a stated requirement.
+    if (skill.buffCost) {
+      const { buffName, amount, consumeAll } = skill.buffCost;
+      requirements.push({ buffName, amount: consumeAll ? 1 : (amount ?? 0) });
+    }
+    if (eqns.length > 0 || requirements.length > 0) {
       entries.push({
         skill,
         eqns,
-        requirement: skill.buffRequirement,
+        requirements,
       });
     }
   }
@@ -171,7 +177,7 @@ function estimateGoalUnlockOrderingBonus(
   let unlockCount = 0;
 
   for (const entry of index) {
-    const { skill, eqns, requirement } = entry;
+    const { skill, eqns, requirements } = entry;
     for (const eqn of eqns) {
       const beforeGate = evaluateExpressionGate(eqn, beforeVars);
       const afterGate = evaluateExpressionGate(eqn, afterVars);
@@ -185,7 +191,7 @@ function estimateGoalUnlockOrderingBonus(
       }
     }
 
-    if (requirement) {
+    for (const requirement of requirements) {
       const beforeStacks = before.getBuffStacks(requirement.buffName);
       const afterStacks = after.getBuffStacks(requirement.buffName);
       if (

@@ -2,9 +2,11 @@ import {
   areSearchSettingsStale,
   snapshotSearchSettings,
   buildCrossStepCacheScope,
+  continueCraftPlan,
+  craftPlanStateKey,
 } from '../modContent/recommendationContext';
 import { DEFAULT_SETTINGS, getSearchConfig } from '../settings';
-import type { OptimizerConfig } from '../optimizer';
+import { CraftingState, type OptimizerConfig } from '../optimizer';
 
 describe('recommendation context', () => {
   const searchConfig = getSearchConfig();
@@ -17,6 +19,20 @@ describe('recommendation context', () => {
     defaultBuffMultiplier: 1,
     skills: [],
   };
+
+  it('drops the played move from the plan once the craft has moved on', () => {
+    const before = new CraftingState({ qi: 100, stability: 50, completion: 0 });
+    const plan = { stateKey: craftPlanStateKey(before), moves: ['A', 'B'] };
+    expect(continueCraftPlan(null, before)).toBeNull();
+    expect(continueCraftPlan(plan, before)?.moves).toEqual(['A', 'B']);
+    const second = before.copy({ completion: 5 });
+    const rest = continueCraftPlan(plan, second);
+    expect(rest?.moves).toEqual(['B']);
+    expect(continueCraftPlan(rest, second)?.moves).toEqual(['B']);
+    expect(
+      continueCraftPlan(rest, before.copy({ completion: 9 }))?.moves,
+    ).toEqual([]);
+  });
 
   it.each([
     { overcraftAmbition: false },

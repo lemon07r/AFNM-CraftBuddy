@@ -39,6 +39,8 @@ import {
   buildCanonicalNativeVariables,
   CrossStepSearchCache,
   serializeSearchInput,
+  explainPlayRules,
+  type CraftingConditionType,
   type SearchBackendInput,
   type HarmonyData,
 } from '../optimizer';
@@ -54,6 +56,11 @@ import {
   getSearchConfig,
   resolveSearchThreadCount,
 } from '../settings';
+import {
+  applyPlayRules,
+  buildPlayRuleCatalog,
+  type PlayRuleCatalog,
+} from '../settings/playRules';
 import {
   cancelSearchBackendPool,
   getSearchBackendStatus,
@@ -84,6 +91,9 @@ import {
   areSearchSettingsStale,
   snapshotSearchSettings,
   buildCrossStepCacheScope,
+  continueCraftPlan,
+  craftPlanStateKey,
+  type CraftPlan,
   type LastSearchSettings,
 } from './recommendationContext';
 import {
@@ -150,6 +160,7 @@ import {
   extractTrackedBuffs,
   extractOvercritStats,
   extractCapCandidate,
+  unboundedCap,
   extractCompletionBonusStacks,
   findPositiveGameNumber,
   getKnownCraftingTechniquesFromState,
@@ -164,7 +175,10 @@ import {
   toFinitePositiveNumber,
   type InventoryItemLike,
 } from './craftStateExtraction';
-import { getModApiNextConditionResolver } from './modApiProviders';
+import {
+  getModApiCritConversion,
+  getModApiNextConditionResolver,
+} from './modApiProviders';
 import { integrationDiagnostics } from './craftSession';
 import { getCraftBuddyHotkeyAction } from './hotkeys';
 import { debugLog } from '../utils/debug';
@@ -180,12 +194,15 @@ declare const MOD_METADATA: {
 
 // Global state for the optimizer
 let currentRecommendation: SearchResult | null = null;
+let currentPlan: CraftPlan | null = null;
 let currentConfig: OptimizerConfig | null = null;
+let playRuleCatalog: PlayRuleCatalog | undefined;
 let targetCompletion = 100;
 let targetPerfection = 100;
 let targetStability = 60;
 let maxCompletionCap: number | undefined = undefined;
 let maxPerfectionCap: number | undefined = undefined;
+let perfectionIsUnbounded = false;
 let currentCompletion = 0;
 let currentPerfection = 0;
 let currentStability = 0;
@@ -755,6 +772,7 @@ function buildOptimizerReplayInputSnapshot(params: {
       overcraftAmbition: params.searchConfig.overcraftAmbition,
       perfectionBandGoal: params.searchConfig.perfectionBandGoal,
       completionBandCeiling: params.searchConfig.completionBandCeiling,
+      previousPlan: params.searchConfig.previousPlan,
     },
     settings: {
       lookaheadDepth: currentSettings.lookaheadDepth,
@@ -875,8 +893,6 @@ function configureNativeOptimizerProviders(): void {
   const nextConditionResolver = getModApiNextConditionResolver();
 
   integrationDiagnostics.usingModApiScalingEvaluator = false;
-  // Compatibility diagnostic for old replay/debug consumers; EV never rolls RNG.
-  integrationDiagnostics.usingModApiOvercritHelper = false;
 
   const nativeCanUseAction =
     typeof modUtils?.canUseAction === 'function'
@@ -1365,6 +1381,7 @@ function updateProgressCapsFromModApi(
         'perfection',
         'maxPerfection',
       ]) ?? toFinitePositiveNumber(maxPerfection);
+    perfectionIsUnbounded = maxPerfection?.flat === Infinity;
     if (perfectionCap !== undefined) {
       maxPerfectionCap = perfectionCap;
     }
@@ -1499,7 +1516,9 @@ function buildConfigFromEntity(
     maxQi,
     maxStability: targetStability,
     maxCompletion: maxCompletionCap,
-    maxPerfection: maxPerfectionCap,
+    maxPerfection: perfectionIsUnbounded
+      ? unboundedCap(targetPerfection)
+      : maxPerfectionCap,
     baseIntensity,
     baseControl,
     minStability: 0,
@@ -1522,6 +1541,7 @@ function buildConfigFromEntity(
     resistance: parseGameNumber((stats as any)?.resistance, 0),
     charismaMultiplier: parseGameNumber((entity as any)?.charismaMultiplier, 1),
     recipeConditionName,
+    critConversion: getModApiCritConversion(),
   };
 }
 
@@ -1703,7 +1723,7 @@ function updateRecommendation(
     (recipe || lastRecipe)?.realm,
     resolvedResistance,
   );
-  currentConfig = buildConfigFromEntity(
+  const loadoutConfig = buildConfigFromEntity(
     entity,
     itemActions,
     trainingMode,
@@ -1711,6 +1731,8 @@ function updateRecommendation(
     recipeStats || lastRecipeStats,
     rawNativeVariables,
   );
+  playRuleCatalog = buildPlayRuleCatalog(loadoutConfig.skills);
+  currentConfig = applyPlayRules(loadoutConfig, currentSettings);
 
   // Calculate current max stability from targetStability - stabilityPenalty
   // The game tracks stability decay via stabilityPenalty in progressState, not a separate maxStability field
@@ -1803,6 +1825,8 @@ function updateRecommendation(
 
   const lookaheadDepth = currentSettings.lookaheadDepth;
   const searchConfig = getSearchConfig();
+  currentPlan = continueCraftPlan(currentPlan, state);
+  searchConfig.previousPlan = currentPlan?.moves;
 
   // Carry one transposition table across the steps of this craft. The scope
   // covers every scoring input that is stable for the craft's lifetime; any
@@ -1932,7 +1956,23 @@ function updateRecommendation(
         return;
       }
 
-      currentRecommendation = recommendation;
+      currentPlan = recommendation.optimalRotation
+        ? {
+            stateKey: craftPlanStateKey(state),
+            moves: recommendation.optimalRotation,
+          }
+        : null;
+
+      const ruleNotices = explainPlayRules(
+        state,
+        config,
+        currentConditionType as CraftingConditionType | undefined,
+        recommendation,
+      );
+      currentRecommendation =
+        ruleNotices.length > 0
+          ? { ...recommendation, ruleNotices }
+          : recommendation;
       currentOptimizerReplayTurn = {
         ...(currentOptimizerReplayTurn ?? {
           sequence: optimizerReplayTurnSequence,
@@ -1992,7 +2032,15 @@ function updateRecommendation(
       clearCraftStartPending();
       lastSearchSettings = searchSettingsAtDispatch;
       checkIntegrationHealth();
-      syncAutoCraftController();
+      // Settings can change while the first search of a craft is running.
+      if (
+        autoCraftUiState.armed &&
+        areSearchSettingsStale(currentSettings, lastSearchSettings)
+      ) {
+        stopAutoCraft('Auto mode stopped because search settings changed.');
+      } else {
+        syncAutoCraftController();
+      }
       if (currentOptimizerReplayTurn) {
         currentOptimizerReplayTurn = {
           ...currentOptimizerReplayTurn,
@@ -2128,6 +2176,7 @@ function CraftBuddyOptions() {
     null,
     React.createElement(SettingsBody, {
       onSettingsChange: handleSettingsChange,
+      playRuleCatalog,
       version: MOD_METADATA.version,
     }),
   );
@@ -2190,7 +2239,7 @@ function renderOverlay({ sync = false }: { sync?: boolean } = {}): void {
     targetCompletion: effectiveTargetCompletion,
     targetPerfection: effectiveTargetPerfection,
     maxCompletionCap,
-    maxPerfectionCap,
+    maxPerfectionCap: perfectionIsUnbounded ? Infinity : maxPerfectionCap,
     settings: currentSettings,
     onSettingsChange: handleSettingsChange,
     currentCondition: currentCondition as any,
@@ -2198,6 +2247,7 @@ function renderOverlay({ sync = false }: { sync?: boolean } = {}): void {
     craftingType: currentCraftingType,
     isCalculating,
     settingsStale: areSearchSettingsStale(currentSettings, lastSearchSettings),
+    playRuleCatalog,
     onRecalculate: handleRecalculate,
     onRecommendationAction: executeDisplayedRecommendation,
     autoMode: autoCraftUiState,
@@ -2251,6 +2301,7 @@ function clearActiveCraftingRuntimeState(): void {
   lastConsumedPillsThisTurn = 0;
   lastBuffSignature = null;
   currentRecommendation = null;
+  currentPlan = null;
   currentConfig = null;
   currentCondition = undefined;
   nextConditions = [];
@@ -2278,6 +2329,7 @@ function handleCraftingEnded(): void {
   clearCachedTargets();
   maxCompletionCap = undefined;
   maxPerfectionCap = undefined;
+  perfectionIsUnbounded = false;
   lastRecipe = undefined;
   lastRecipeStats = undefined;
   isSublimeCraft = false;
@@ -3156,6 +3208,7 @@ try {
     // when exposed by recipeStats (or remain undefined if unavailable).
     maxCompletionCap = undefined;
     maxPerfectionCap = undefined;
+    perfectionIsUnbounded = false;
 
     if (recipeStats) {
       const statsAny = recipeStats as any;
@@ -3238,6 +3291,7 @@ try {
 
     // Reset state
     currentRecommendation = null;
+    currentPlan = null;
     currentCompletion = 0;
     currentPerfection = 0;
     currentStability = 0;

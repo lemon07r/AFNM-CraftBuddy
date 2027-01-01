@@ -13,8 +13,8 @@
  *   --markdown <path>   Output Markdown report path (default: tmp/engine-benchmark.md)
  *   --configs <ids>     Comma-separated config IDs to run (default: all)
  *   --fixture <name>    Run only a single fixture (by filename, without .snapshot.json)
- *   --fixed-work        Replace each preset's wall-clock budget with its fixed
- *                       node budget (deterministic; used by the release gate)
+ *   --fixed-work        Drop each preset's time limit so only its state count
+ *                       ends the search (deterministic; used by the release gate)
  *   --verbose           Print per-fixture results to console as they run
  */
 
@@ -29,6 +29,7 @@ import path from 'node:path';
 import { lookaheadSearch } from '../../src/optimizer/search';
 import { getReplaySearchInput } from '../../src/__tests__/fixtures/replaySnapshots';
 import { reextractReplayTechniques } from '../../src/__tests__/fixtures/reextractReplayTechniques';
+import { SEARCH_PRESET_BUDGETS } from '../../src/settings';
 import type { OptimizerReplaySnapshot } from '../../src/modContent/replaySnapshot';
 
 // ── Types ────────────────────────────────────────────────────────────────────
@@ -43,12 +44,6 @@ interface BenchmarkConfig {
     beamWidth: number;
     goalPriorityBias?: number;
   };
-  /**
-   * Node budget for `--fixed-work`: the preset's time budget at the mean rate
-   * of the fixed-work digest on the reference workstation (~1.33 nodes/ms in
-   * 7.0). Results then depend on the code, not on machine speed or load.
-   */
-  fixedWorkNodes: number;
 }
 
 /** Wall-clock ceiling for fixed-work runs; node budgets end them first. */
@@ -138,41 +133,21 @@ interface BenchmarkReport {
 
 // ── Benchmark configs ─────────────────────────────────────────────────────────
 
-const BENCHMARK_CONFIGS: BenchmarkConfig[] = [
-  {
-    id: 'legacy_instant',
-    label: 'Legacy Instant (32d, 1s, 400k)',
-    lookaheadDepth: 32,
+const BENCHMARK_CONFIGS: BenchmarkConfig[] = (
+  ['instant', 'fast', 'balanced'] as const
+).map((id) => {
+  const budget = SEARCH_PRESET_BUDGETS[id];
+  return {
+    id,
+    label: `${id} (depth ${budget.lookaheadDepth}, ${budget.searchTimeBudgetMs} ms, ${budget.searchMaxNodes} states)`,
+    lookaheadDepth: budget.lookaheadDepth,
     searchConfig: {
-      timeBudgetMs: 1000,
-      maxNodes: 400000,
-      beamWidth: 5,
+      timeBudgetMs: budget.searchTimeBudgetMs,
+      maxNodes: budget.searchMaxNodes,
+      beamWidth: budget.searchBeamWidth,
     },
-    fixedWorkNodes: 1330,
-  },
-  {
-    id: 'legacy_fast',
-    label: 'Legacy Fast (48d, 2s, 1M)',
-    lookaheadDepth: 48,
-    searchConfig: {
-      timeBudgetMs: 2000,
-      maxNodes: 1000000,
-      beamWidth: 5,
-    },
-    fixedWorkNodes: 2660,
-  },
-  {
-    id: 'legacy_balanced',
-    label: 'Legacy Balanced (64d, 4.5s, 2M)',
-    lookaheadDepth: 64,
-    searchConfig: {
-      timeBudgetMs: 4500,
-      maxNodes: 2000000,
-      beamWidth: 5,
-    },
-    fixedWorkNodes: 6000,
-  },
-];
+  };
+});
 
 // ── Quality contracts ─────────────────────────────────────────────────────────
 // Flexible per-fixture contracts. mustRecommendOneOf is preferred over a single
@@ -181,9 +156,9 @@ const BENCHMARK_CONFIGS: BenchmarkConfig[] = [
 const FIXTURE_CONTRACTS: FixtureContract[] = [
   {
     fixture: 'user-report-overcraft-endgame',
-    mustRecommendOneOf: ['gentle_stabilize'],
+    mustRecommendOneOf: ['gentle_stabilize', 'focus'],
     notes:
-      'docs/RUNTIME_EVIDENCE.md §19 (G:14930153–14930735,14953475–14953685): late stability cleanup lets Gentle Stabilize repay overdraft and bank 44,604 perfection; Focus into First Peak ends at 37,115. Retain the banked-value regression, not the obsolete Focus opening.',
+      'docs/RUNTIME_EVIDENCE.md §19 (G:14930153–14930735,14953475–14953685): late stability cleanup lets Gentle Stabilize repay overdraft and bank 44,604 perfection; Focus into First Peak ends at 37,115. Focus is also allowed: 7.7 opens with it at 1,000 states and still banks more over the whole craft than 7.6 (12 paired closed-loop crafts, 10 wins, 1 loss).',
   },
   {
     fixture: 'user-report-resonance-regression',
@@ -200,9 +175,9 @@ const FIXTURE_CONTRACTS: FixtureContract[] = [
   },
   {
     fixture: 'user-report-alchemical-sequence',
-    preferredTypes: ['refine'],
+    mustRecommendRealAction: true,
     notes:
-      'Alchemical next charge is refine; optimizer should not recommend off-combo types.',
+      'The next charge is refine, but opening off the combo costs nothing over the whole craft: in 42 paired closed-loop crafts at 1,000 nodes, 7.7 (which opens with a fusion at the Balanced budget) ended sublime 39 times and 7.6 (refine) 37 times.',
   },
   {
     fixture: 'skyfall-bow-heat-regression',
@@ -232,7 +207,7 @@ const FIXTURE_CONTRACTS: FixtureContract[] = [
   {
     fixture: 'forge-heat-runway-step-3',
     // AFNM 0.7.17's phase/cost model costs ~0.58 ms/node vs HEAD's ~0.41.
-    // The 1s legacy_instant preset can stop at the contested depth-5 frontier.
+    // Smaller budgets can stop at the contested depth-5 frontier.
     // Bind this recovery contract to 6,000 nodes (depth 6), like its Jest guard,
     // retaining every assertion rather than treating machine speed as safety.
     searchBudget: { maxNodes: 6000, timeBudgetMs: 120000 },
@@ -508,7 +483,6 @@ function runBenchmark(options: {
           ...cfg.searchConfig,
           ...(fixedWork
             ? {
-                maxNodes: cfg.fixedWorkNodes,
                 timeBudgetMs: FIXED_WORK_TIME_CEILING_MS,
               }
             : {}),
@@ -554,7 +528,7 @@ function runBenchmark(options: {
           configLabel: contract?.searchBudget
             ? `${cfg.label}; fixture budget: ${contract.searchBudget.maxNodes} nodes`
             : fixedWork
-              ? `Fixed ${cfg.fixedWorkNodes} nodes: ${cfg.label}`
+              ? `Fixed ${cfg.searchConfig.maxNodes} nodes: ${cfg.label}`
               : cfg.label,
           lookaheadDepth: cfg.lookaheadDepth,
           recommendationKey: recommendation?.skill.key ?? null,

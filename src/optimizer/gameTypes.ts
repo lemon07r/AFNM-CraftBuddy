@@ -138,6 +138,8 @@ export type BuffEffectKind =
 export interface BuffEffect {
   kind: BuffEffectKind;
   amount?: Scaling;
+  /** `false` keeps a completion gain derived from another gain from critting. */
+  canCrit?: boolean;
   stacks?: Scaling;
   buff?: BuffDefinition;
   condition?: CraftingTechniqueCondition;
@@ -307,6 +309,8 @@ export type TechniqueEffectKind =
 export interface TechniqueEffect {
   kind: TechniqueEffectKind;
   amount?: Scaling;
+  /** `false` keeps a completion gain derived from another gain from critting. */
+  canCrit?: boolean;
   stacks?: Scaling;
   buff?: BuffDefinition;
   condition?: CraftingTechniqueCondition;
@@ -447,6 +451,9 @@ export interface EccentricDecreeData {
   lastCompletion: number;
   /** Clamped perfection at the end of the previous action, for delta detection. */
   lastPerfection: number;
+  /** Bar values when the current action started; focus flips against these. */
+  actionStartCompletion?: number;
+  actionStartPerfection?: number;
 }
 
 /**
@@ -545,6 +552,38 @@ const critExpectationCache = new Map<string, number>();
 const MAX_CRIT_EXPECTATION_CACHE_SIZE = 128;
 
 /**
+ * How crit stats past their cap turn into Crit Multiplier points, per point of
+ * excess. The integration layer reads the live values from the game's public
+ * crit helper; these AFNM 0.7.27 values apply when it cannot.
+ */
+export interface CritConversion {
+  /** Crit Multiplier % per 1% Crit Chance above 100%. */
+  perExcessChance: number;
+  /** Crit Multiplier % per 1% Overcrit above 90%. */
+  perExcessOvercrit: number;
+}
+
+export const DEFAULT_CRIT_CONVERSION: Readonly<CritConversion> = Object.freeze({
+  perExcessChance: 1.5,
+  perExcessOvercrit: 2.5,
+});
+
+let critConversion: Readonly<CritConversion> = DEFAULT_CRIT_CONVERSION;
+
+/** Install the conversion for following searches in this thread. */
+export function setCritConversion(
+  conversion: Readonly<CritConversion> = DEFAULT_CRIT_CONVERSION,
+): void {
+  if (
+    conversion.perExcessChance === critConversion.perExcessChance &&
+    conversion.perExcessOvercrit === critConversion.perExcessOvercrit
+  )
+    return;
+  critConversion = { ...conversion };
+  critExpectationCache.clear();
+}
+
+/**
  * Exact expectation of the 0.7.20 crit roll, without calling its random native
  * helper. Each chain contribution is weighted by the probability of reaching
  * it (all preceding chain rolls must succeed).
@@ -561,17 +600,20 @@ export function calculateExpectedCritMultiplier(
   if (overcrit === 0) {
     const chance = Math.max(0, Math.min(critChance, 100)) / 100;
     const multiplier =
-      (critMultiplier + Math.max(0, critChance - 100) * 3) / 100;
+      (critMultiplier +
+        Math.max(0, critChance - 100) * critConversion.perExcessChance) /
+      100;
     return 1 - chance + chance * multiplier;
   }
   const cacheKey = `${critChance},${critMultiplier},${overcrit},${overcritCapBonus},${chainGrowth}`;
   const cached = critExpectationCache.get(cacheKey);
   if (cached !== undefined) return cached;
-  // Excess crit chance (>100%) converts to bonus multiplier at 1:3 ratio
   const excessCritChance = Math.max(0, critChance - 100);
-  const bonusCritMultiplier = excessCritChance * 3;
+  const bonusCritMultiplier = excessCritChance * critConversion.perExcessChance;
   const effectiveCritMultiplier =
-    critMultiplier + bonusCritMultiplier + Math.max(0, overcrit - 90) * 5;
+    critMultiplier +
+    bonusCritMultiplier +
+    Math.max(0, overcrit - 90) * critConversion.perExcessOvercrit;
 
   // For deterministic simulation, use expected value
   const actualCritChance = Math.max(0, Math.min(critChance, 100)) / 100;

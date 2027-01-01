@@ -1,4 +1,5 @@
 import { CraftingState } from '../state';
+import { setCritConversion } from '../gameTypes';
 
 import {
   OptimizerConfig,
@@ -69,6 +70,7 @@ export function greedySearch(
   currentConditionType?: CraftingConditionType,
   searchConfig: Partial<SearchConfig> = {},
 ): SearchResult {
+  setCritConversion(config.critConversion);
   return withOutcomeProjection(
     runGreedySearch(
       state,

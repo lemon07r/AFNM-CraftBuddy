@@ -39,12 +39,12 @@ describe('0.7.20 exact crit expectation', () => {
   });
 
   it.each([0, 0.25, 50, 90, 100, 125, 200])(
-    'preserves the old formula byte-for-byte without overcrit at cc=%s',
+    'matches the closed form exactly without overcrit at cc=%s',
     (cc) => {
       for (const cm of [100, 135, 150, 200]) {
         const p = Math.min(cc, 100) / 100;
         expect(calculateExpectedCritMultiplier(cc, cm, 0, 9, 100)).toBe(
-          1 - p + p * ((cm + Math.max(0, cc - 100) * 3) / 100),
+          1 - p + p * ((cm + Math.max(0, cc - 100) * 1.5) / 100),
         );
       }
     },
@@ -65,9 +65,9 @@ describe('0.7.20 exact crit expectation', () => {
     expect(calculateExpectedCritMultiplier(1, 200, 1)).toBe(1.01);
   });
 
-  it('adds five multiplier points above 90 overcrit and respects cap bonus / nine-roll limit', () => {
+  it('converts overcrit above 90 at 1:2.5 and respects cap bonus / nine-roll limit', () => {
     expect(calculateExpectedCritMultiplier(150, 150, 95, 0, 10)).toBeCloseTo(
-      14.12904024199,
+      (14.12904024199 * 2.375) / 3.25,
       12,
     );
     const expectation = (thresholds: number[]) => {
@@ -84,15 +84,15 @@ describe('0.7.20 exact crit expectation', () => {
     const capped95 = expectation([95, 90, 85, 80, 76, 72, 68, 64, 60]);
     const capped99 = expectation([99, 98, 97, 96, 95, 94, 93, 92, 91]);
     expect(calculateExpectedCritMultiplier(100, 200, 95)).toBeCloseTo(
-      2.25 * capped90,
+      2.125 * capped90,
       12,
     );
     expect(calculateExpectedCritMultiplier(100, 200, 95, 5)).toBeCloseTo(
-      2.25 * capped95,
+      2.125 * capped95,
       12,
     );
     expect(calculateExpectedCritMultiplier(150, 200, 200, 100)).toBeCloseTo(
-      9 * capped99,
+      5.5 * capped99,
       12,
     );
     expect(calculateExpectedCritMultiplier(100, 200, 95, -5)).toBe(
@@ -118,8 +118,8 @@ describe('0.7.20 exact crit expectation', () => {
       const p = Math.min(chance, 100) / 100;
       const c =
         (multiplier +
-          Math.max(0, chance - 100) * 3 +
-          Math.max(0, overcrit - 90) * 5) /
+          Math.max(0, chance - 100) * 1.5 +
+          Math.max(0, overcrit - 90) * 2.5) /
         100;
       let chain = 1;
       let probability = 1;
@@ -155,6 +155,28 @@ describe('0.7.20 crit transition and trigger boundaries', () => {
   });
   const transition = (state: CraftingState, skill = multi) =>
     applySkill(state, skill, retargetConfig(skill), [], 100, undefined, 100)!;
+
+  it('applies an uncrittable completion effect without crit or crit-cycle ticks', () => {
+    const cycle: BuffDefinition = {
+      ...critCycle,
+      initialState: { actionsRemaining: '1' },
+    };
+    const skill = retargetSkill({
+      effects: [
+        { kind: 'createBuff', buff: cycle, stacks: { value: 1 } },
+        { kind: 'completion', amount: { value: 100 }, canCrit: false },
+      ],
+    });
+    const state = critState({ critChance: 100 });
+    const result = transition(state, skill);
+    expect(result.completion).toBe(100);
+    expect(result.buffs.get('crit_cycle')?.internalState).toEqual({
+      actionsRemaining: 1,
+    });
+    expect(
+      calculateSkillGains(state, skill, retargetConfig(skill)).completion,
+    ).toBe(100);
+  });
 
   it('prices a bar with a cycle created earlier in the technique and ticks it once', () => {
     const cycle: BuffDefinition = {
